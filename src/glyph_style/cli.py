@@ -13,6 +13,7 @@ from .atlas_sync import build_atlas_batches, post_atlas_batches
 from .metrics import evaluate
 from .model import StyleClassifier
 from .schema import read_manifest, read_predictions, validate_manifest, write_predictions
+from .server import create_server
 from .taxonomy import default_taxonomy
 
 app = typer.Typer(help="Classify CJK script and typeface styles (書體) from single-character crops.")
@@ -200,3 +201,42 @@ def sync_atlas(
     if api_url:
         summary["sync"] = post_atlas_batches(plan.batches, api_url, cookie=cookie, bearer=bearer)
     typer.echo(json.dumps(summary, ensure_ascii=False, indent=2))
+
+
+@app.command()
+def serve(
+    manifest: Annotated[Path, typer.Argument(help="Path to manifest.jsonl.")],
+    out: Annotated[
+        Path, typer.Option("--out", "-o", help="Auto-saved annotations JSONL path.")
+    ] = Path("annotations.jsonl"),
+    host: Annotated[str, typer.Option("--host", help="Bind host.")] = "127.0.0.1",
+    port: Annotated[int, typer.Option("--port", help="Bind port.")] = 8795,
+    limit: Annotated[int, typer.Option("--limit", help="Maximum crops to serve (0 = all).")] = 0,
+    seed: Annotated[int, typer.Option("--seed", help="Deterministic shuffle seed.")] = 0,
+    show_initial: Annotated[
+        bool, typer.Option("--show-initial", help="Show initial labels as dashed hints.")
+    ] = False,
+    annotator: Annotated[str, typer.Option("--annotator", help="Default annotator handle.")] = "",
+    atlas_url: Annotated[
+        str, typer.Option("--atlas-url", help="Optional Glyph Atlas URL for /atlas/styles sync.")
+    ] = "https://glyphatlas.org",
+) -> None:
+    """Serve the quiz UI locally and auto-save every annotation directly to JSONL."""
+    server = create_server(
+        manifest,
+        out,
+        host=host,
+        port=port,
+        limit=limit,
+        seed=seed,
+        blind=not show_initial,
+        annotator=annotator,
+        atlas_url=atlas_url,
+    )
+    typer.echo(f"Serving glyph-style quiz on http://{host}:{port}/ -> auto-saving to {out}")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()

@@ -151,6 +151,12 @@ button { cursor: pointer; touch-action: manipulation; }
   font-variant-numeric: tabular-nums;
   min-width: 52px;
 }
+.save-badge {
+  font-size: 11px;
+  color: var(--good);
+  white-space: nowrap;
+}
+.save-badge.err { color: var(--wrong); }
 .top-btn {
   padding: 7px 14px;
   border: 1px solid var(--line);
@@ -474,6 +480,12 @@ const KEY = 'glyph-style-quiz:' + DATA.digest;
 const state = { index: 0, answers: {}, annotator: DATA.annotator || '', atlasUrl: DATA.atlasUrl || '' };
 
 function loadState() {
+  if (DATA.autoSave) {
+    state.answers = { ...(DATA.initialAnswers || {}) };
+    const firstOpen = DATA.samples.findIndex(s => !state.answers[s.id]);
+    state.index = firstOpen === -1 ? DATA.samples.length : firstOpen;
+    return;
+  }
   try {
     const saved = JSON.parse(localStorage.getItem(KEY) || '{}');
     if (saved.answers) state.answers = saved.answers;
@@ -484,7 +496,28 @@ function loadState() {
 }
 
 function saveState() {
+  if (DATA.autoSave) return;
   try { localStorage.setItem(KEY, JSON.stringify(state)); } catch {}
+}
+
+async function persistAnswer(sample, styleId) {
+  if (!DATA.autoSave) return;
+  const badge = document.querySelector('#save-badge');
+  badge.textContent = '儲存中…';
+  badge.classList.remove('err');
+  try {
+    const res = await fetch('/api/answer', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ id: sample.id, style: styleId, annotator: state.annotator, record: sample.record }),
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const body = await res.json();
+    badge.textContent = `已自動儲存 (${body.saved})`;
+  } catch (err) {
+    badge.textContent = `儲存失敗 (${err.message})`;
+    badge.classList.add('err');
+  }
 }
 
 let toastTimer = null;
@@ -560,6 +593,7 @@ function pick(styleId, advance = true) {
   state.answers[sample.id] = styleId;
   if (advance) state.index = Math.min(state.index + 1, DATA.samples.length);
   saveState();
+  persistAnswer(sample, styleId);
   render();
 }
 
@@ -768,6 +802,8 @@ def render_annotation_page(
     blind: bool = True,
     annotator: str = "",
     atlas_url: str = "",
+    auto_save: bool = False,
+    initial_answers: dict[str, str] | None = None,
 ) -> str:
     """Render a self-contained single-card Quiz HTML page for `samples`."""
     tax = taxonomy or default_taxonomy()
@@ -811,6 +847,8 @@ def render_annotation_page(
         "blind": blind,
         "annotator": annotator,
         "atlasUrl": atlas_url,
+        "autoSave": auto_save,
+        "initialAnswers": initial_answers or {},
         "samples": payload_samples,
         "subtypes": subtypes_map,
         "labels": labels_map,
@@ -844,6 +882,7 @@ def render_annotation_page(
         "<div class=\"progress-wrap\">"
         "<div class=\"progress-track\"><div class=\"progress-fill\" id=\"progress-fill\"></div></div>"
         "<span class=\"progress-count\" id=\"progress-count\">0 / 0</span>"
+        f'<span class="save-badge" id="save-badge">{"自動儲存就緒" if auto_save else ""}</span>'
         "<button type=\"button\" class=\"top-btn\" id=\"undo-btn\">上一個</button>"
         "<button type=\"button\" class=\"top-btn primary\" id=\"export-btn\">匯出 / 同步</button>"
         "</div></header>"
