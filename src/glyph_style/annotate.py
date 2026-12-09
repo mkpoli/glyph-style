@@ -14,6 +14,7 @@ import html
 import io
 import json
 from collections import defaultdict
+from importlib import resources
 from pathlib import Path
 
 from PIL import Image
@@ -24,10 +25,11 @@ from .taxonomy import StyleTaxonomy, default_taxonomy
 THUMB_PX = 320
 
 #: Short, high-legibility Chinese display glyphs for the 10 coarse styles.
+#: `seal` uses U+3DD16 (Small Seal form of 篆) rendered with the embedded OFL Sealie sample font.
 SHORT_ZH: dict[str, str] = {
     "oracle": "甲骨",
     "bronze": "金文",
-    "seal": "篆",
+    "seal": "\U0003dd16",
     "clerical": "隸",
     "regular": "楷",
     "running": "行",
@@ -36,6 +38,30 @@ SHORT_ZH: dict[str, str] = {
     "ming": "宋明",
     "gothic": "黑",
 }
+
+GOOGLE_FONT_LINKS = (
+    '<link rel="preconnect" href="https://fonts.googleapis.com">'
+    '<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>'
+    '<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=LXGW+WenKai+TC:wght@700&text=%E6%A5%B7&display=swap">'
+    '<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Zhi+Mang+Xing&text=%E8%A1%8C&display=swap">'
+    '<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Liu+Jian+Mao+Cao&text=%E8%8D%89&display=swap">'
+    '<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Ma+Shan+Zheng&text=%E9%9A%B8&display=swap">'
+    '<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Serif+TC:wght@400;700&text=%E7%94%B2%E9%AA%A8%E9%87%91%E6%96%87%E4%BB%BF%E5%AE%8B%E6%98%8E&display=swap">'
+    '<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@700&text=%E9%BB%91&display=swap">'
+)
+
+
+def _seal_font_css() -> str:
+    data = resources.files("glyph_style.data.fonts").joinpath("seal-sample.woff2").read_bytes()
+    b64 = base64.b64encode(data).decode("ascii")
+    return (
+        "@font-face{"
+        'font-family:"SealieSample";'
+        f'src:url("data:font/woff2;base64,{b64}") format("woff2");'
+        "font-display:swap;"
+        "unicode-range:U+3DD16;"
+        "}"
+    )
 
 AUX_ZH: dict[str, str] = {
     "illegible": "模糊",
@@ -256,11 +282,56 @@ button { cursor: pointer; touch-action: manipulation; }
   text-align: center;
 }
 .choice .zh {
-  font-size: 30px;
+  font-size: 32px;
   font-weight: 700;
   line-height: 1.15;
   letter-spacing: .04em;
-  font-family: "Noto Serif CJK TC", "Songti TC", "Shippori Mincho", "Noto Serif JP", serif;
+  font-family: "Noto Serif TC", "Noto Serif CJK TC", "Songti TC", serif;
+}
+.choice[data-style="oracle"] .zh {
+  font-family: "Jiaguwen", "Noto Serif TC", "Noto Serif CJK TC", serif;
+  font-weight: 400;
+  letter-spacing: .08em;
+}
+.choice[data-style="bronze"] .zh {
+  font-family: "Jinwen", "Noto Serif TC", "Noto Serif CJK TC", serif;
+  font-weight: 700;
+}
+.choice[data-style="seal"] .zh {
+  font-family: "SealieSample", "Noto Serif TC", serif;
+  font-size: 36px;
+  font-weight: 400;
+}
+.choice[data-style="clerical"] .zh {
+  font-family: "LiSu", "隸書", "STLiti", "Ma Shan Zheng", serif;
+  font-size: 36px;
+  font-weight: 400;
+}
+.choice[data-style="regular"] .zh {
+  font-family: "LXGW WenKai TC", "DFKai-SB", "標楷體", "KaiTi", "楷体", serif;
+  font-size: 34px;
+}
+.choice[data-style="running"] .zh {
+  font-family: "Zhi Mang Xing", "STXingkai", "HGSGyoshotai", cursive;
+  font-size: 38px;
+  font-weight: 400;
+}
+.choice[data-style="cursive"] .zh {
+  font-family: "Liu Jian Mao Cao", "Long Cang", cursive;
+  font-size: 38px;
+  font-weight: 400;
+}
+.choice[data-style="fangsong"] .zh {
+  font-family: "FangSong", "STFangsong", "仿宋", "Noto Serif TC", serif;
+  font-weight: 400;
+}
+.choice[data-style="ming"] .zh {
+  font-family: "Noto Serif TC", "Noto Serif CJK TC", "Shippori Mincho", "SimSun", serif;
+  font-weight: 700;
+}
+.choice[data-style="gothic"] .zh {
+  font-family: "Noto Sans TC", "Noto Sans CJK TC", "SimHei", sans-serif;
+  font-weight: 700;
 }
 .choice .en {
   font-size: 11px;
@@ -765,7 +836,9 @@ def render_annotation_page(
     return (
         "<!doctype html><html lang=\"zh-Hant\"><meta charset=\"utf-8\">"
         "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-        f"<title>{esc(title)} — glyph-style</title><style>{CSS}</style>"
+        f"<title>{esc(title)} — glyph-style</title>"
+        f"{GOOGLE_FONT_LINKS}"
+        f"<style>{_seal_font_css()}{CSS}</style>"
         "<header class=\"topbar\">"
         f"<div class=\"brand\"><h1>{esc(title)}</h1><span>CJK Script &amp; Typeface Quiz</span></div>"
         "<div class=\"progress-wrap\">"
