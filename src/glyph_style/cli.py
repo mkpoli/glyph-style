@@ -8,7 +8,7 @@ from typing import Annotated
 import typer
 from PIL import Image
 
-from .annotate import render_annotation_page
+from .annotate import render_annotation_page, select_stratified
 from .metrics import evaluate
 from .model import StyleClassifier
 from .schema import read_manifest, read_predictions, validate_manifest, write_predictions
@@ -35,9 +35,11 @@ def taxonomy(
                     "zh": c.zh,
                     "ja": c.ja,
                     "subtypes": [s.id for s in tax.subtypes_of(c.id)],
+                    "glyph_atlas": tax.to_glyph_atlas(c.id),
                 }
                 for c in tax.coarse
             ],
+            "auxiliary": [a.id for a in tax.auxiliary],
         }
         typer.echo(json.dumps(payload, ensure_ascii=False, indent=2))
         return
@@ -51,7 +53,7 @@ def validate(
     manifest: Annotated[Path, typer.Argument(help="Path to manifest.jsonl.")],
     check_images: Annotated[bool, typer.Option("--check-images", help="Verify image files exist.")] = False,
     allow_auxiliary: Annotated[
-        bool, typer.Option("--allow-auxiliary", help="Allow mixed/unassessed.")
+        bool, typer.Option("--allow-auxiliary", help="Allow auxiliary triage labels.")
     ] = False,
 ) -> None:
     """Validate a benchmark or annotation manifest JSONL."""
@@ -73,20 +75,25 @@ def annotate(
     manifest: Annotated[Path, typer.Argument(help="Path to manifest.jsonl.")],
     out: Annotated[Path, typer.Option("--out", "-o", help="Output HTML path.")] = Path("work/review.html"),
     limit: Annotated[int, typer.Option("--limit", help="Maximum crops to include (0 = all).")] = 200,
+    seed: Annotated[int, typer.Option("--seed", help="Deterministic shuffle seed for sampling.")] = 0,
+    show_initial: Annotated[
+        bool, typer.Option("--show-initial", help="Show initial labels as dashed hints (default blind).")
+    ] = False,
+    annotator: Annotated[str, typer.Option("--annotator", help="Default annotator handle.")] = "",
     title: Annotated[str, typer.Option("--title", help="HTML page title.")] = "glyph-style Annotation",
     no_embed: Annotated[
         bool, typer.Option("--no-embed", help="Link images instead of embedding PNGs.")
     ] = False,
 ) -> None:
-    """Generate a self-contained HTML annotation page from a manifest."""
-    samples = read_manifest(manifest)
-    if limit > 0:
-        samples = samples[:limit]
+    """Generate a self-contained HTML crop-level annotation page from a manifest."""
+    samples = select_stratified(read_manifest(manifest), limit=limit, seed=seed)
     html_text = render_annotation_page(
         samples,
         manifest.parent,
         title=title,
         embed_images=not no_embed,
+        blind=not show_initial,
+        annotator=annotator,
     )
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(html_text, encoding="utf-8")

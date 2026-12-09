@@ -1,25 +1,34 @@
 # Style Taxonomy
 
-`taxonomy/styles.yaml` defines a two-level hierarchy of CJK script and typeface styles (書體):
+`src/glyph_style/data/styles.yaml` (version 2) defines a two-level hierarchy of CJK script and typeface styles (書體):
 
-- **Coarse styles (7 classes)**: `seal`, `clerical`, `regular`, `running`, `cursive`, `ming`, `gothic`. These match `glyph-atlas`'s `data/vocab/style.yaml` verbatim so predictions and human annotations interoperate directly.
-- **Fine subtypes (`<coarse>/<fine>`)**: Optional second-level distinctions for typographic research and finer model heads. Every fine label collapses deterministically to its parent coarse label (`ming/fangsong` -> `ming`).
+- **Coarse styles (10 classes)**: `oracle`, `bronze`, `seal`, `clerical`, `regular`, `running`, `cursive`, `fangsong`, `ming`, `gothic`.
+- **Fine subtypes (`<coarse>/<fine>`)**: Optional second-level distinctions for typographic and paleographic research. Every fine label collapses deterministically to its coarse parent (`ming/old` -> `ming`).
+- **Auxiliary triage labels**: `mixed`, `unassessed`, `illegible`, and `non_han` for human annotation and rejection of damaged or non-Han crops.
+- **`glyph-atlas` compatibility**: `glyph_atlas_mapping` maps `seal`, `clerical`, `regular`, `running`, `cursive`, `ming`, `gothic` 1:1 and maps `fangsong` -> `ming`; paleographic classes (`oracle`, `bronze`) map to `null` until `glyph-atlas` adds them.
 
-## Why `ming` is subdivided (`ming/old`, `ming/modern`, `ming/fangsong`)
-
-In CJK printing history, the label "Song / Ming" covers visually distinct families that sit along a continuum from carved regular script to modern geometric type:
+## Print and typographic continuum (`regular`, `fangsong`, `ming`, `gothic`)
 
 | Label | Chinese / Japanese | Visual traits | Typical sources |
 | --- | --- | --- | --- |
-| `regular/woodblock` | 木刻楷書（宋元刻本） | Calligraphic regular script carved on woodblocks; brush ductus preserved, horizontals rarely flattened to hairlines | Song and Yuan dynasty woodblock editions (e.g. Song *Guangyun*, Yuan *Yupian*) |
-| `ming/old` | 老宋體・木刻宋體 | Emergent horizontal–vertical contrast (匠體字); organic modulation, softened serifs, slight irregularity from carving or early type | Late-Ming/Qing woodblock prints (*Kangxi Zidian*, Edo woodblocks), early wooden/metal movable type |
-| `ming/fangsong` | 仿宋體・宋朝体 | Intermediate between `regular` and `ming`: relatively thin even strokes, slightly tilted horizontals, brush-like entry/exit terminals | Republican-era metal type (聚珍仿宋), modern Fangsong typefaces |
-| `ming/modern` | 現代宋體・鉛字明朝體 | High geometric contrast between thin horizontals and thick verticals, crisp triangular *uroko* (鱗) serifs | Lead movable type, phototypesetting, modern digital Ming/Song fonts |
+| `regular/woodblock` | 刻本楷書（宋元刻本） | Carved calligraphic regular script; brush ductus preserved, horizontals rarely flattened to hairlines | Song and Yuan dynasty woodblock editions (e.g. Song *Guangyun*, Yuan *Yupian*) |
+| `fangsong` | 仿宋體・宋朝体 | Coarse class between `regular` and `ming`: relatively even thin strokes, slightly tilted horizontals, calligraphic terminals | Republican-era metal type (聚珍仿宋), modern Fangsong typefaces |
+| `ming/old` | 老宋體・木刻宋體 / 整版明朝体 | Emergent horizontal–vertical contrast (匠體字); organic modulation and softer serifs | Late-Ming and Qing woodblock prints (*Kangxi Zidian*, Edo整版 prints) |
+| `ming/modern` | 現代宋體・鉛字明朝體 | High geometric contrast between thin horizontals and thick verticals, crisp triangular *uroko* (鱗) serifs | Lead movable type, phototypesetting, digital Ming/Song fonts |
+| `regular/typeface` | 楷體 / 楷書体・清朝体 | Standardised typographic Kai letterforms | Movable-type, phototypeset, and digital Kai fonts |
 
-Keeping `ming/old`, `ming/modern`, and `ming/fangsong` under the `ming` parent allows:
-1. Coarse evaluation against datasets that only label `ming` vs. `regular`.
-2. Fine-grained research on the `regular/woodblock` -> `ming/old` -> `ming/fangsong` -> `ming/modern` boundary without changing the coarse contract.
+## Paleographic scripts (`oracle`, `bronze`, `seal`, `clerical/early`)
 
-## Orthogonality with production method
+Early scripts reflect period, region, and medium as well as letterform, so `oracle` (甲骨文) and `bronze` (金文) are separate coarse classes rather than folded into `seal`:
 
-How a glyph reached the page (`handwritten`, `inscribed`, `printed/woodblock`, `printed/type`, `printed/digital`) is kept separate from script style. A woodblock book can be cut in `cursive` (kuzushiji), `regular/woodblock`, or `ming/old`; movable type can be set in `regular/typeface`, `ming/old`, `ming/modern`, or `gothic`. Production method may be recorded in a sample's optional `production` metadata field for stratified error analysis, while style classification focuses on visual letterform style first.
+- `oracle` (甲骨文): Incised Shang–early Zhou bone/shell script with sharp, angular strokes.
+- `bronze` (金文): Shang–Han cast/inscribed vessel script; record `period` as sample metadata rather than multiplying classes.
+- `seal/large` (大篆・籀文・石鼓文): Pre-unification large seal forms. Because 石鼓文 is a single monument, it should be recorded as a `group_id` rather than a standalone class (a single monument cannot be split leak-free into train and test).
+- `seal/small` (小篆): Standardised Qin–Han small seal and later seal-engraving.
+- `clerical/early` (秦隸・古隸): Early Qin–Han bamboo/wood-slip clerical bridging seal and mature Han stele clerical (`clerical/han`).
+
+Warring States regional scripts (楚簡, 侯馬盟書, 璽印, 陶文, 貨幣) are deferred until verified open-licence datasets are curated.
+
+## Orthogonal sample metadata
+
+Record `production` (`handwritten`, `inscribed`, `printed/woodblock`, `printed/type`, `printed/digital`), `period`, `region`, and `rendition` (`photo`, `scan`, `rubbing`, `hand-traced`, `font`) as sample metadata. `rendition` is critical for paleographic data: hand-traced copies teach a copyist's hand, and rubbings invert ink polarity.

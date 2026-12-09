@@ -1,19 +1,37 @@
 from glyph_style.taxonomy import default_taxonomy
 
 
-def test_coarse_styles_match_glyph_atlas():
+def test_coarse_styles_and_glyph_atlas_mapping():
     tax = default_taxonomy()
-    assert tax.coarse_ids == ("seal", "clerical", "regular", "running", "cursive", "ming", "gothic")
+    assert tax.version == 2
+    assert tax.coarse_ids == (
+        "oracle",
+        "bronze",
+        "seal",
+        "clerical",
+        "regular",
+        "running",
+        "cursive",
+        "fangsong",
+        "ming",
+        "gothic",
+    )
+    assert tax.to_glyph_atlas("fangsong") == "ming"
+    assert tax.to_glyph_atlas("ming/old") == "ming"
+    assert tax.to_glyph_atlas("oracle") is None
+    assert tax.to_glyph_atlas("bronze") is None
+    assert tax.to_glyph_atlas("regular/woodblock") == "regular"
 
 
-def test_fine_subtypes_collapse_to_coarse():
+def test_fine_subtypes_and_auxiliary_labels():
     tax = default_taxonomy()
     assert tax.to_coarse("ming/old") == "ming"
     assert tax.to_coarse("ming/modern") == "ming"
-    assert tax.to_coarse("ming/fangsong") == "ming"
+    assert tax.to_coarse("clerical/early") == "clerical"
     assert tax.to_coarse("regular/woodblock") == "regular"
-    assert tax.to_coarse("seal/small") == "seal"
-    assert tax.to_coarse("regular") == "regular"
+    assert tax.to_coarse("seal/large") == "seal"
+    assert tax.to_coarse("fangsong") == "fangsong"
+    assert {"mixed", "unassessed", "illegible", "non_han"}.issubset(set(tax.auxiliary_ids))
 
 
 def test_external_calli_tongji_mapping():

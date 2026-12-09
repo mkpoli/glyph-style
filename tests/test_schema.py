@@ -16,15 +16,37 @@ def test_validate_manifest_catches_group_leakage(tmp_path: Path):
     assert any("group leakage" in err for err in errors)
 
 
-def test_validate_manifest_accepts_clean_manifest(tmp_path: Path):
+def test_validate_manifest_checks_rendition_and_images(tmp_path: Path):
     manifest = tmp_path / "manifest.jsonl"
     (tmp_path / "a1.png").write_bytes(b"fake")
     (tmp_path / "b1.png").write_bytes(b"fake")
     write_manifest(
         manifest,
         [
-            Sample(id="a1", image="a1.png", style="ming/fangsong", group_id="doc1", split="train"),
-            Sample(id="b1", image="b1.png", style="regular/woodblock", group_id="doc2", split="test"),
+            Sample(
+                id="a1",
+                image="a1.png",
+                style="fangsong",
+                group_id="doc1",
+                rendition="scan",
+                split="train",
+            ),
+            Sample(
+                id="b1",
+                image="b1.png",
+                style="regular/woodblock",
+                group_id="doc2",
+                rendition="rubbing",
+                split="test",
+            ),
         ],
     )
     assert validate_manifest(manifest, check_images=True) == []
+
+    bad = tmp_path / "bad.jsonl"
+    write_manifest(
+        bad,
+        [Sample(id="x1", image="a1.png", style="oracle", group_id="g1", rendition="bogus")],
+    )
+    errors = validate_manifest(bad)
+    assert any("invalid rendition" in err for err in errors)

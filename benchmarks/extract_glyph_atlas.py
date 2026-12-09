@@ -1,13 +1,13 @@
 """Deterministically extract a seed style benchmark from a local `glyph-atlas` checkout.
 
-Sources (all CC BY-SA 4.0):
+Sources (explicitly allow-listed with licence and attribution):
 - `hng` and `codh-full`: documents with human-confirmed styles in `data/vocab/document-styles.yaml`
   (`regular`, `running`, `cursive`).
 - `codh-tensho`: units with unit-level `style == "seal"` (`seal`).
 
 Reads Parquet tables and local image caches directly (no network requests, no full-tree scans).
-Every document (`group_id`) is assigned wholly to `train`, `val`, or `test` so no document
-leaks across splits.
+Every document (`group_id`) is assigned wholly to `train`, `val`, or `test` stratified by
+`(style, corpus)` so multi-corpus styles appear across splits without document leakage.
 
 Run using `glyph-atlas`'s Python environment:
 
@@ -29,18 +29,36 @@ import pyarrow.parquet as pq
 import yaml
 from PIL import Image
 
-LICENCES = {
-    "hng": "CC BY-SA 4.0",
-    "codh-full": "CC BY-SA 4.0",
-    "codh-tensho": "CC BY-SA 4.0",
+CORPUS_META: dict[str, dict[str, str]] = {
+    "hng": {
+        "licence": "CC BY-SA 4.0",
+        "attribution": "漢字字体規範史データセット (HNG)",
+        "rendition": "scan",
+    },
+    "codh-full": {
+        "licence": "CC BY-SA 4.0",
+        "attribution": "日本古典籍くずし字データセット (国文研・CODH)",
+        "rendition": "scan",
+    },
+    "codh-tensho": {
+        "licence": "CC BY-SA 4.0",
+        "attribution": "CODH 篆書データセット (国文研・CODH)",
+        "rendition": "scan",
+    },
 }
 
-VALID_COARSE = frozenset({"regular", "running", "cursive", "clerical", "seal", "ming", "gothic"})
+VALID_COARSE = frozenset(
+    {"oracle", "bronze", "seal", "clerical", "regular", "running", "cursive", "fangsong", "ming", "gothic"}
+)
 CROP_PADDING = 0.08
 
 
 def _rank(key: str) -> str:
     return hashlib.sha1(key.encode("utf-8")).hexdigest()
+
+
+def _file_sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def _char_from_codepoint(codepoint: str | None, fallback: str | None) -> str:
@@ -52,14 +70,23 @@ def _char_from_codepoint(codepoint: str | None, fallback: str | None) -> str:
     return fallback or ""
 
 
-def assign_splits(doc_styles: dict[str, str]) -> dict[str, str]:
-    """Assign each document_id to `train`, `val`, or `test`, stratified by style."""
-    by_style: dict[str, list[str]] = defaultdict(list)
-    for doc_id, style_name in doc_styles.items():
-        by_style[style_name].append(doc_id)
+def _require_corpus_meta(corpus_name: str) -> dict[str, str]:
+    if corpus_name not in CORPUS_META:
+        known = ", ".join(sorted(CORPUS_META))
+        raise SystemExit(
+            f"unknown corpus {corpus_name!r}: no verified licence entry in CORPUS_META (known: {known})"
+        )
+    return CORPUS_META[corpus_name]
+
+
+def assign_splits(doc_keys: dict[str, tuple[str, str]]) -> dict[str, str]:
+    """Assign each document_id to `train`, `val`, or `test`, stratified by `(style, corpus)`."""
+    by_stratum: dict[tuple[str, str], list[str]] = defaultdict(list)
+    for doc_id, stratum in doc_keys.items():
+        by_stratum[stratum].append(doc_id)
 
     assigned: dict[str, str] = {}
-    for _style_name, docs in sorted(by_style.items()):
+    for _stratum, docs in sorted(by_stratum.items()):
         ordered = sorted(docs, key=_rank)
         n = len(ordered)
         if n == 1:
@@ -143,6 +170,7 @@ def extract_hng(
     class_counts: Counter,
     out_dir: Path,
 ) -> list[dict]:
+    meta = _require_corpus_meta("hng")
     units_path = atlas_root / "work/hng/units.parquet"
     hng_root = atlas_root / "cache/hng-basic-data"
     if not units_path.is_file() or not hng_root.exists():
@@ -166,9 +194,8 @@ def extract_hng(
         style_name = confirmed[doc_id]["style"]
         if style_name not in VALID_COARSE:
             continue
-        by_doc[(style_name, doc_id)].append(
-            {"id": uid, "crop": crop_url, "char": _char_from_codepoint(code, text)}
-        )
+        char = _char_from_codepoint(code, text)
+        by_doc[(style_name, doc_id)].append({"id": uid, "crop": crop_url, "char": char, "han": char})
 
     records: list[dict] = []
     for style_name, doc_id in sorted(by_doc, key=lambda p: (p[0], _rank(p[1]))):
@@ -180,7 +207,6 @@ def extract_hng(
             if taken >= per_doc or class_counts[style_name] >= max_per_class:
                 break
             url = item["crop"]
-            # URL form: https://raw.githubusercontent.com/chise/hng-basic-data/<commit>/<relpath>
             parts = url.split("/hng-basic-data/", 1)
             if len(parts) != 2 or "/" not in parts[1]:
                 continue
@@ -203,9 +229,14 @@ def extract_hng(
                     "style": style_name,
                     "group_id": doc_id,
                     "character": item["char"],
+                    "han": item["han"],
                     "document_id": doc_id,
                     "corpus": "hng",
-                    "licence": LICENCES["hng"],
+                    "rendition": meta["rendition"],
+                    "source_url": url,
+                    "sha256": _file_sha256(dst_path),
+                    "attribution": meta["attribution"],
+                    "licence": meta["licence"],
                     "label_source": "document-confirmed",
                 }
             )
@@ -225,6 +256,7 @@ def extract_page_corpus(
     class_counts: Counter,
     out_dir: Path,
 ) -> list[dict]:
+    meta = _require_corpus_meta(corpus_name)
     units_path = atlas_root / "work" / corpus_name / "units.parquet"
     pages_path = atlas_root / "work" / corpus_name / "pages.parquet"
     if not units_path.is_file() or not pages_path.is_file():
@@ -268,6 +300,8 @@ def extract_page_corpus(
                 continue
             style_name = "seal"
             label_source = "unit-verified"
+            char = _char_from_codepoint(code, text)
+            han = text or ""
         else:
             if script != "han" or resolved_doc not in confirmed:
                 continue
@@ -275,12 +309,15 @@ def extract_page_corpus(
             if style_name not in VALID_COARSE:
                 continue
             label_source = "document-confirmed"
+            char = _char_from_codepoint(code, text)
+            han = char
         by_doc[(style_name, resolved_doc)].append(
             {
                 "id": uid,
                 "page_url": img_url,
                 "box": box,
-                "char": _char_from_codepoint(code, text),
+                "char": char,
+                "han": han,
                 "label_source": label_source,
             }
         )
@@ -302,7 +339,6 @@ def extract_page_corpus(
                     if page_path is None:
                         continue
                     try:
-                        # Keep cache bounded to avoid holding dozens of huge scans in RAM.
                         if len(page_cache) >= 8:
                             for opened in page_cache.values():
                                 opened.close()
@@ -325,9 +361,20 @@ def extract_page_corpus(
                         "style": style_name,
                         "group_id": doc_id,
                         "character": item["char"],
+                        "han": item["han"],
                         "document_id": doc_id,
                         "corpus": corpus_name,
-                        "licence": LICENCES.get(corpus_name, "CC BY-SA 4.0"),
+                        "rendition": meta["rendition"],
+                        "source_url": url,
+                        "region_box": {
+                            "x": int(item["box"]["x"]),
+                            "y": int(item["box"]["y"]),
+                            "w": int(item["box"]["w"]),
+                            "h": int(item["box"]["h"]),
+                        },
+                        "sha256": _file_sha256(dst_path),
+                        "attribution": meta["attribution"],
+                        "licence": meta["licence"],
                         "label_source": item["label_source"],
                     }
                 )
@@ -354,6 +401,9 @@ def main() -> None:
         help="Corpora to sample from (default: codh-tensho codh-full hng)",
     )
     args = parser.parse_args()
+
+    for corpus_name in args.corpora:
+        _require_corpus_meta(corpus_name)
 
     atlas_root = args.atlas_root.resolve()
     confirmed = yaml.safe_load(
@@ -392,8 +442,8 @@ def main() -> None:
             )
         all_records.extend(extracted)
 
-    doc_styles = {rec["group_id"]: rec["style"] for rec in all_records}
-    splits = assign_splits(doc_styles)
+    doc_keys = {rec["group_id"]: (rec["style"], rec["corpus"]) for rec in all_records}
+    splits = assign_splits(doc_keys)
     for rec in all_records:
         rec["split"] = splits[rec["group_id"]]
 
@@ -404,7 +454,7 @@ def main() -> None:
 
     stats = {
         "total_samples": len(all_records),
-        "total_groups": len(doc_styles),
+        "total_groups": len(doc_keys),
         "by_style": dict(sorted(Counter(r["style"] for r in all_records).items())),
         "by_split": dict(sorted(Counter(r["split"] for r in all_records).items())),
         "by_corpus": dict(sorted(Counter(r["corpus"] for r in all_records).items())),
@@ -414,7 +464,19 @@ def main() -> None:
             )
             for style_name in sorted({r["style"] for r in all_records})
         },
-        "groups_per_style": dict(sorted(Counter(doc_styles.values()).items())),
+        "test_by_style_and_corpus": {
+            style_name: dict(
+                sorted(
+                    Counter(
+                        r["corpus"]
+                        for r in all_records
+                        if r["split"] == "test" and r["style"] == style_name
+                    ).items()
+                )
+            )
+            for style_name in sorted({r["style"] for r in all_records})
+        },
+        "groups_per_style": dict(sorted(Counter(k[0] for k in doc_keys.values()).items())),
     }
     (out_dir / "stats.json").write_text(
         json.dumps(stats, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"

@@ -1,0 +1,175 @@
+# Hierarchical CJK script and typeface style taxonomy (書體分類體系).
+#
+# Subtypes use `<coarse>/<fine>` paths so annotations and models can be evaluated at
+# both coarse and fine granularity. `glyph_atlas_mapping` maps coarse styles back to
+# `glyph-atlas/data/vocab/style.yaml` (`seal`, `clerical`, `regular`, `running`,
+# `cursive`, `ming`, `gothic`) where an equivalent exists.
+#
+# Production method (handwritten, inscribed, woodblock, movable type, digital),
+# period, region, and rendition (photo, rubbing, hand-traced, font) are orthogonal
+# sample metadata fields rather than style classes.
+
+version: 2
+
+coarse:
+  - id: oracle
+    en: Oracle bone script
+    zh: 甲骨文
+    ja: 甲骨文
+    definition: Incised Shang and early Zhou bone/shell script with sharp, angular strokes and pictographic structure.
+
+  - id: bronze
+    en: Bronze script
+    zh: 金文
+    ja: 金文
+    definition: Cast or inscribed Shang–Han bronze vessel script with thicker tapering strokes transitioning to linear forms.
+
+  - id: seal
+    en: Seal script
+    zh: 篆書
+    ja: 篆書
+    definition: Curved, symmetrical seal letterforms from Zhouwen and Stone Drum inscriptions through standardised Qin–Han small seal and later seal-engraving.
+    subtypes:
+      - id: seal/large
+        en: Large seal / Zhouwen
+        zh: 大篆・籀文・石鼓文
+        ja: 大篆・籀文・石鼓文
+        definition: Pre-unification Zhouwen and Stone Drum (石鼓文) seal forms.
+      - id: seal/small
+        en: Small seal
+        zh: 小篆
+        ja: 小篆
+        definition: Standardised Qin–Han small seal forms with even, rounded strokes.
+
+  - id: clerical
+    en: Clerical script
+    zh: 隸書
+    ja: 隷書
+    definition: Broad, flattened script with angular turns and flaring horizontal endings (波磔).
+    subtypes:
+      - id: clerical/early
+        en: Early clerical
+        zh: 秦隸・古隸
+        ja: 秦隷・古隷
+        definition: Early Qin–Han bamboo and wood-slip clerical bridging seal and mature clerical.
+      - id: clerical/han
+        en: Han clerical
+        zh: 漢隸・八分
+        ja: 漢隷・八分
+        definition: Mature Han stele clerical with pronounced wave-like endings (波磔).
+      - id: clerical/modern
+        en: Modern clerical typeface
+        zh: 現代隸書體
+        ja: 現代隷書体
+        definition: Contemporary stylised or digital clerical typefaces.
+
+  - id: regular
+    en: Regular script
+    zh: 楷書
+    ja: 楷書
+    definition: Standardised square script with distinct, unjoined strokes across calligraphic, carved, and typographic letterforms.
+    subtypes:
+      - id: regular/brush
+        en: Calligraphic regular
+        zh: 手寫楷書・碑帖楷書
+        ja: 肉筆楷書・碑帖楷書
+        definition: Calligraphic regular letterforms from manuscripts and stele inscriptions.
+      - id: regular/woodblock
+        en: Carved regular
+        zh: 刻本楷書（宋元刻本等）
+        ja: 整版楷書（宋元版等）
+        definition: Carved regular letterforms (e.g. Song and Yuan editions in Ou/Yan/Liu styles) before Ming/Song stroke standardisation.
+      - id: regular/typeface
+        en: Regular typeface
+        zh: 楷體
+        ja: 楷書体・清朝体
+        definition: Standardised typographic Kai letterforms (including Japanese Seichōtai).
+
+  - id: running
+    en: Running script
+    zh: 行書
+    ja: 行書
+    definition: Semi-cursive script with fluid stroke connections while preserving recognisable structure.
+
+  - id: cursive
+    en: Cursive script
+    zh: 草書
+    ja: 草書
+    definition: Highly abbreviated and connected script, including kuzushiji and wild cursive.
+
+  - id: fangsong
+    en: Fangsong (imitation Song)
+    zh: 仿宋體
+    ja: 宋朝体・仿宋体
+    definition: Intermediate style between regular and Ming with relatively even thin strokes, slightly tilted horizontals, and calligraphic terminals.
+
+  - id: ming
+    en: Ming / Song style
+    zh: 宋體・明朝體
+    ja: 明朝体
+    definition: Print serif styles characterised by horizontal–vertical stroke contrast and triangular or brush-derived terminals.
+    subtypes:
+      - id: ming/old
+        en: Old-style Ming / woodblock Song
+        zh: 老宋體・木刻宋體（康熙字典體等）
+        ja: 整版明朝体（康熙字典体等）
+        definition: Late-Ming and Qing woodblock Song/Ming (匠體字) with organic modulation and softer serifs.
+      - id: ming/modern
+        en: Modern Ming / Song
+        zh: 現代宋體・鉛字明朝體
+        ja: 現代明朝体・鉛活字明朝体
+        definition: Lead movable-type, phototypeset, and digital Ming/Song with geometric stroke contrast and crisp triangular serifs.
+
+  - id: gothic
+    en: Gothic / Sans-serif
+    zh: 黑體
+    ja: ゴシック体
+    definition: Print styles with nearly uniform stroke width and minimal or absent serifs.
+    subtypes:
+      - id: gothic/square
+        en: Square Gothic
+        zh: 方黑體・角ゴシック
+        ja: 角ゴシック体
+        definition: Sans-serif strokes with squared terminals.
+      - id: gothic/rounded
+        en: Rounded Gothic
+        zh: 圓體・丸ゴシック
+        ja: 丸ゴシック体
+        definition: Sans-serif strokes with rounded terminals.
+
+# Auxiliary labels valid for annotation / triage, excluded from core single-glyph training classes.
+auxiliary:
+  - id: mixed
+    en: Mixed
+    definition: Multiple styles present in the same crop or document.
+  - id: unassessed
+    en: Unassessed
+    definition: Style has not yet been judged by a human reviewer.
+  - id: illegible
+    en: Illegible / damaged
+    definition: Crop is too damaged, blurry, or clipped to judge style reliably.
+  - id: non_han
+    en: Non-Han / reject
+    definition: Not a Han character crop (e.g. kana, punctuation, ornament, noise).
+
+# Mapping from external dataset labels to canonical taxonomy IDs.
+external_mappings:
+  calli_tongji:
+    篆: seal
+    隶: clerical
+    楷: regular
+    行: running
+    草: cursive
+
+# Mapping from coarse styles back to `glyph-atlas/data/vocab/style.yaml` (null if absent in glyph-atlas).
+glyph_atlas_mapping:
+  oracle: null
+  bronze: null
+  seal: seal
+  clerical: clerical
+  regular: regular
+  running: running
+  cursive: cursive
+  fangsong: ming
+  ming: ming
+  gothic: gothic

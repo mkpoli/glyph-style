@@ -1,4 +1,4 @@
-"""Evaluation metrics at coarse, fine, and per-group granularity."""
+"""Evaluation metrics at coarse, fine, per-corpus, and per-group granularity."""
 from __future__ import annotations
 
 import math
@@ -9,14 +9,31 @@ import numpy as np
 from .schema import Prediction, Sample
 from .taxonomy import StyleTaxonomy, default_taxonomy
 
+MISSING_LABEL = "__missing__"
 
-def classification_scores(truth: list[str], guess: list[str], labels: list[str]) -> dict:
-    """Compute accuracy, macro F1, per-class precision/recall/F1, and confusion matrix."""
-    index = {label: i for i, label in enumerate(labels)}
-    confusion = np.zeros((len(labels), len(labels)), dtype=int)
+
+def classification_scores(
+    truth: list[str],
+    guess: list[str],
+    labels: list[str],
+    *,
+    ignore_for_macro: frozenset[str] = frozenset({MISSING_LABEL}),
+) -> dict:
+    """Compute accuracy, macro F1, per-class precision/recall/F1, and confusion matrix.
+
+    Missing predictions (`__missing__`) are counted as errors in accuracy and recall
+    rather than dropped.
+    """
+    col_labels = list(labels)
+    if any(g == MISSING_LABEL for g in guess) and MISSING_LABEL not in col_labels:
+        col_labels.append(MISSING_LABEL)
+    row_index = {label: i for i, label in enumerate(labels)}
+    col_index = {label: i for i, label in enumerate(col_labels)}
+    confusion = np.zeros((len(labels), len(col_labels)), dtype=int)
+
     for t, g in zip(truth, guess, strict=True):
-        if t in index and g in index:
-            confusion[index[t], index[g]] += 1
+        if t in row_index and g in col_index:
+            confusion[row_index[t], col_index[g]] += 1
 
     per_class: dict[str, dict] = {}
     f1s: list[float] = []
@@ -34,11 +51,12 @@ def classification_scores(truth: list[str], guess: list[str], labels: list[str])
             "recall": None if math.isnan(recall) else round(float(recall), 4),
             "f1": None if support == 0 else round(float(f1), 4),
         }
-        if support > 0:
+        if support > 0 and name not in ignore_for_macro:
             f1s.append(f1)
 
     total = int(confusion.sum())
-    acc = float(np.trace(confusion) / total) if total else 0.0
+    correct = sum(int(confusion[i, i]) for i in range(len(labels)))
+    acc = float(correct / total) if total else 0.0
     macro_f1 = float(np.mean(f1s)) if f1s else 0.0
     return {
         "samples": total,
@@ -46,7 +64,8 @@ def classification_scores(truth: list[str], guess: list[str], labels: list[str])
         "macro_f1": round(macro_f1, 4),
         "per_class": per_class,
         "confusion": {
-            "labels": labels,
+            "rows_truth": labels,
+            "columns_prediction": col_labels,
             "matrix": confusion.tolist(),
         },
     }
@@ -59,54 +78,83 @@ def evaluate(
     taxonomy: StyleTaxonomy | None = None,
     split: str | None = None,
 ) -> dict:
-    """Evaluate predictions against ground-truth samples at coarse, fine, and group levels."""
+    """Evaluate predictions against ground-truth samples at coarse, fine, corpus, and group levels."""
     tax = taxonomy or default_taxonomy()
     pred_by_id = {p.id: p for p in predictions}
-    paired: list[tuple[Sample, Prediction]] = []
+    evaluated_samples: list[Sample] = [
+        s for s in samples if (not split or s.split == split) and s.style not in tax.auxiliary_ids
+    ]
+
+    coarse_truth: list[str] = []
+    coarse_guess: list[str] = []
+    fine_pairs: list[tuple[str, str]] = []
+    by_group: dict[str, list[tuple[str, str]]] = defaultdict(list)
+    by_corpus: dict[str, list[tuple[str, str]]] = defaultdict(list)
     missing = 0
-    for sample in samples:
-        if split and sample.split != split:
-            continue
-        if sample.style in tax.auxiliary_ids:
-            continue
-        pred = pred_by_id.get(sample.id)
+
+    for s in evaluated_samples:
+        t_coarse = tax.to_coarse(s.style)
+        pred = pred_by_id.get(s.id)
         if pred is None:
             missing += 1
-            continue
-        paired.append((sample, pred))
+            g_coarse = MISSING_LABEL
+            g_raw = MISSING_LABEL
+        else:
+            g_coarse = tax.to_coarse(pred.style)
+            g_raw = pred.style
 
-    coarse_truth = [tax.to_coarse(s.style) for s, _ in paired]
-    coarse_guess = [tax.to_coarse(p.style) for _, p in paired]
-    coarse_labels = [c for c in tax.coarse_ids if c in set(coarse_truth) | set(coarse_guess)]
+        coarse_truth.append(t_coarse)
+        coarse_guess.append(g_coarse)
+        by_group[s.group_id].append((t_coarse, g_coarse))
+        by_corpus[s.corpus or "unknown"].append((t_coarse, g_coarse))
+        if "/" in s.style:
+            fine_pairs.append((s.style, g_raw))
+
+    coarse_labels = [
+        c for c in tax.coarse_ids if c in set(coarse_truth) | (set(coarse_guess) - {MISSING_LABEL})
+    ]
     coarse_report = classification_scores(coarse_truth, coarse_guess, coarse_labels)
 
-    has_fine = any("/" in s.style for s, _ in paired) and any("/" in p.style for _, p in paired)
     fine_report = None
-    if has_fine:
-        fine_truth = [s.style for s, _ in paired]
-        fine_guess = [p.style for _, p in paired]
-        fine_labels = sorted(set(fine_truth) | set(fine_guess))
-        fine_report = classification_scores(fine_truth, fine_guess, fine_labels)
-
-    by_group: dict[str, list[tuple[str, str]]] = defaultdict(list)
-    for s, p in paired:
-        by_group[s.group_id].append((tax.to_coarse(s.style), tax.to_coarse(p.style)))
+    if fine_pairs:
+        fine_truth = [t for t, _ in fine_pairs]
+        fine_guess = [g for _, g in fine_pairs]
+        fine_only_preds = [g for g in fine_guess if "/" in g]
+        coarse_fallback_count = sum(1 for _, g in fine_pairs if g != MISSING_LABEL and "/" not in g)
+        if fine_only_preds:
+            fine_labels = sorted(set(fine_truth) | set(fine_only_preds))
+            mapped_guess = [g if g in fine_labels else MISSING_LABEL for g in fine_guess]
+            fine_report = classification_scores(fine_truth, mapped_guess, fine_labels)
+            fine_report["coarse_only_predictions"] = coarse_fallback_count
 
     per_group: dict[str, dict] = {}
+    group_accs: list[float] = []
     for group_id, pairs in sorted(by_group.items()):
         correct = sum(t == g for t, g in pairs)
+        acc = correct / len(pairs)
+        group_accs.append(acc)
         counts = Counter(g for _, g in pairs)
         per_group[group_id] = {
             "samples": len(pairs),
-            "accuracy": round(correct / len(pairs), 4),
+            "accuracy": round(acc, 4),
             "predicted": dict(sorted(counts.items())),
         }
 
+    per_corpus: dict[str, dict] = {}
+    for corpus_name, pairs in sorted(by_corpus.items()):
+        correct = sum(t == g for t, g in pairs)
+        per_corpus[corpus_name] = {
+            "samples": len(pairs),
+            "accuracy": round(correct / len(pairs), 4),
+        }
+
     return {
-        "evaluated": len(paired),
+        "evaluated": len(evaluated_samples),
         "missing_predictions": missing,
         "split": split or "all",
+        "group_macro_accuracy": round(float(np.mean(group_accs)), 4) if group_accs else 0.0,
         "coarse": coarse_report,
         "fine": fine_report,
+        "per_corpus": per_corpus,
         "per_group": per_group,
     }

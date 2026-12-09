@@ -14,8 +14,10 @@ def test_cli_taxonomy_json():
     assert res.exit_code == 0
     payload = json.loads(res.stdout)
     coarse_ids = [c["id"] for c in payload["coarse"]]
-    assert "ming" in coarse_ids
-    assert "seal" in coarse_ids
+    assert "oracle" in coarse_ids
+    assert "bronze" in coarse_ids
+    assert "fangsong" in coarse_ids
+    assert "non_han" in payload["auxiliary"]
 
 
 def test_cli_validate_and_eval(tmp_path: Path):
@@ -24,8 +26,8 @@ def test_cli_validate_and_eval(tmp_path: Path):
     write_manifest(
         manifest,
         [
-            Sample(id="1", image="1.png", style="seal", group_id="g1", split="test"),
-            Sample(id="2", image="2.png", style="cursive", group_id="g2", split="test"),
+            Sample(id="1", image="1.png", style="seal", group_id="g1", corpus="c1", split="test"),
+            Sample(id="2", image="2.png", style="cursive", group_id="g2", corpus="c2", split="test"),
         ],
     )
     write_predictions(
@@ -42,3 +44,4 @@ def test_cli_validate_and_eval(tmp_path: Path):
     assert eval_res.exit_code == 0
     report = json.loads(eval_res.stdout)
     assert report["coarse"]["accuracy"] == 0.5
+    assert report["group_macro_accuracy"] == 0.5

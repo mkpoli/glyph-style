@@ -22,7 +22,7 @@ import numpy as np
 from PIL import Image, ImageFilter
 
 from glyph_style.metrics import classification_scores
-from glyph_style.preprocess import SIZE, prepare, tensor
+from glyph_style.preprocess import MEAN, SIZE, STD, prepare, tensor
 from glyph_style.schema import Sample, read_manifest
 from glyph_style.taxonomy import default_taxonomy
 
@@ -72,13 +72,19 @@ def thicken(image: Image.Image, rng: random.Random) -> Image.Image:
     return image
 
 
-def augment(image: Image.Image, rng: random.Random, *, binarise_mode: bool = True) -> Image.Image:
-    """Apply stroke-weight perturbation (in binarise mode) and small affine jitter."""
-    if binarise_mode:
+def augment(
+    image: Image.Image,
+    rng: random.Random,
+    *,
+    allow_thicken: bool = True,
+    max_angle: float = 2.0,
+) -> Image.Image:
+    """Apply optional stroke-weight perturbation and gentle affine jitter."""
+    if allow_thicken:
         image = thicken(image, rng)
-    angle = math.radians(rng.uniform(-6, 6))
-    scale = rng.uniform(0.85, 1.1)
-    dx, dy = (rng.uniform(-0.06, 0.06) * side for side in image.size)
+    angle = math.radians(rng.uniform(-max_angle, max_angle))
+    scale = rng.uniform(0.9, 1.08)
+    dx, dy = (rng.uniform(-0.05, 0.05) * side for side in image.size)
     cx, cy = image.width / 2, image.height / 2
     a, b = math.cos(angle) / scale, math.sin(angle) / scale
     c = cx - a * (cx + dx) - b * (cy + dy)
@@ -93,7 +99,7 @@ def augment(image: Image.Image, rng: random.Random, *, binarise_mode: bool = Tru
     )
 
 
-def _batches(rows, images, classes, *, size, rng, train, binarise_mode):
+def _batches(rows, images, classes, *, size, rng, train, allow_thicken, max_angle):
     order = rows[:]
     if train:
         counts = Counter(row["label"] for row in rows)
@@ -102,13 +108,17 @@ def _batches(rows, images, classes, *, size, rng, train, binarise_mode):
     for start in range(0, len(order), size):
         chunk = order[start : start + size]
         arrays = [
-            tensor(augment(images[r["id"]], rng, binarise_mode=binarise_mode) if train else images[r["id"]])
+            tensor(
+                augment(images[r["id"]], rng, allow_thicken=allow_thicken, max_angle=max_angle)
+                if train
+                else images[r["id"]]
+            )
             for r in chunk
         ]
         yield np.stack(arrays), np.array([classes.index(r["label"]) for r in chunk])
 
 
-def _predict_labels(model, rows, images, classes, device, *, batch_size=128, binarise_mode=True) -> list[str]:
+def _predict_labels(model, rows, images, classes, device, *, batch_size=128) -> list[str]:
     import torch
 
     guesses: list[str] = []
@@ -122,7 +132,8 @@ def _predict_labels(model, rows, images, classes, device, *, batch_size=128, bin
             size=batch_size,
             rng=random.Random(0),
             train=False,
-            binarise_mode=binarise_mode,
+            allow_thicken=False,
+            max_angle=0.0,
         ):
             logits = model(torch.as_tensor(x, device=device)).float()
             guesses.extend(classes[i] for i in logits.argmax(1).tolist())
@@ -150,7 +161,7 @@ def evaluate_calli_tongji(
             rows.append({"id": number, "label": style})
             images[number] = prepare(Image.open(io.BytesIO(z.read(member))), size=size, mode=mode)
     truth = [r["label"] for r in rows]
-    guess = _predict_labels(model, rows, images, classes, device, binarise_mode=(mode == "binarise"))
+    guess = _predict_labels(model, rows, images, classes, device)
     return classification_scores(truth, guess, sorted(set(truth) | set(guess)))
 
 
@@ -161,8 +172,11 @@ def main() -> None:
     parser.add_argument("manifest", type=Path, help="Open-licence training/benchmark manifest.jsonl")
     parser.add_argument("--out", type=Path, default=Path("artifacts/baseline"))
     parser.add_argument("--level", choices=["coarse", "fine"], default="coarse")
-    parser.add_argument("--mode", choices=["binarise", "grayscale"], default="binarise")
+    parser.add_argument("--mode", choices=["binarise", "grayscale"], default="grayscale")
     parser.add_argument("--backbone", default=DEFAULT_BACKBONE)
+    parser.add_argument("--no-pretrained", action="store_true", help="Train backbone from scratch")
+    parser.add_argument("--thicken", action="store_true", help="Enable stroke-thickening augmentation")
+    parser.add_argument("--max-angle", type=float, default=2.0, help="Max rotation degrees (default 2.0)")
     parser.add_argument("--size", type=int, default=SIZE)
     parser.add_argument("--epochs", type=int, default=20)
     parser.add_argument("--batch", type=int, default=64)
@@ -177,6 +191,7 @@ def main() -> None:
     import torch
 
     tax = default_taxonomy()
+    manifest_sha = hashlib.sha256(args.manifest.read_bytes()).hexdigest()
     samples = [s for s in read_manifest(args.manifest) if s.style not in tax.auxiliary_ids]
     splits = assign_group_splits(samples, level=args.level)
 
@@ -204,7 +219,9 @@ def main() -> None:
     device = "cuda" if torch.cuda.is_available() else "cpu"
     rng = random.Random(args.seed)
     torch.manual_seed(args.seed)
-    model = timm.create_model(args.backbone, pretrained=True, num_classes=len(classes)).to(device)
+    model = timm.create_model(
+        args.backbone, pretrained=not args.no_pretrained, num_classes=len(classes)
+    ).to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.05)
     steps = args.epochs * max(1, math.ceil(len(by["train"]) / args.batch))
     schedule = torch.optim.lr_scheduler.OneCycleLR(
@@ -214,13 +231,20 @@ def main() -> None:
 
     args.out.mkdir(parents=True, exist_ok=True)
     best_f1, started, history = -1.0, time.time(), []
-    binarise_mode = args.mode == "binarise"
+    allow_thicken = bool(args.thicken and args.mode == "binarise")
 
     for epoch in range(args.epochs):
         model.train()
         losses = []
         for x, y in _batches(
-            by["train"], images, classes, size=args.batch, rng=rng, train=True, binarise_mode=binarise_mode
+            by["train"],
+            images,
+            classes,
+            size=args.batch,
+            rng=rng,
+            train=True,
+            allow_thicken=allow_thicken,
+            max_angle=args.max_angle,
         ):
             with torch.autocast("cuda", enabled=device == "cuda", dtype=torch.bfloat16):
                 loss = loss_fn(model(torch.as_tensor(x, device=device)), torch.as_tensor(y, device=device))
@@ -229,7 +253,7 @@ def main() -> None:
             optimizer.step()
             schedule.step()
             losses.append(loss.item())
-        val_guess = _predict_labels(model, by["val"], images, classes, device, binarise_mode=binarise_mode)
+        val_guess = _predict_labels(model, by["val"], images, classes, device)
         val_scores = classification_scores([r["label"] for r in by["val"]], val_guess, classes)
         history.append(
             {
@@ -245,29 +269,39 @@ def main() -> None:
                 {
                     "model": model.state_dict(),
                     "classes": classes,
+                    "taxonomy_version": tax.version,
                     "checkpoint": args.backbone,
                     "size": args.size,
                     "prepare_mode": args.mode,
+                    "mean": MEAN,
+                    "std": STD,
                     "level": args.level,
+                    "manifest_sha256": manifest_sha,
                     "epoch": epoch + 1,
                 },
                 args.out / "best.pt",
             )
 
-    model.load_state_dict(torch.load(args.out / "best.pt", map_location=device, weights_only=False)["model"])
+    state = torch.load(args.out / "best.pt", map_location=device, weights_only=True)
+    model.load_state_dict(state["model"])
     test_scores = None
     if by["test"]:
-        test_guess = _predict_labels(model, by["test"], images, classes, device, binarise_mode=binarise_mode)
+        test_guess = _predict_labels(model, by["test"], images, classes, device)
         test_scores = classification_scores([r["label"] for r in by["test"]], test_guess, classes)
 
     report = {
         "manifest": str(args.manifest),
+        "manifest_sha256": manifest_sha,
+        "taxonomy_version": tax.version,
         "classes": classes,
         "splits": {k: len(v) for k, v in by.items()},
         "model": {
             "backbone": args.backbone,
+            "pretrained": not args.no_pretrained,
             "size": args.size,
             "prepare_mode": args.mode,
+            "allow_thicken": allow_thicken,
+            "max_angle": args.max_angle,
             "level": args.level,
             "epochs": args.epochs,
             "seed": args.seed,

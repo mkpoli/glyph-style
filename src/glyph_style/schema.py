@@ -8,6 +8,7 @@ from pathlib import Path
 from .taxonomy import StyleTaxonomy, default_taxonomy
 
 VALID_SPLITS = frozenset({"train", "val", "test"})
+VALID_RENDITIONS = frozenset({"photo", "rubbing", "hand-traced", "font", "scan"})
 
 
 @dataclass
@@ -17,16 +18,25 @@ class Sample:
     style: str
     group_id: str
     character: str = ""
+    han: str = ""
     document_id: str = ""
     corpus: str = ""
     production: str = ""
+    period: str = ""
+    region: str = ""
+    rendition: str = ""
+    source_url: str = ""
+    region_box: dict | None = None
+    sha256: str = ""
+    attribution: str = ""
     licence: str = ""
     label_source: str = ""
+    annotator: str = ""
     split: str = ""
     notes: str = ""
 
     def to_dict(self) -> dict:
-        return {k: v for k, v in asdict(self).items() if v != ""}
+        return {k: v for k, v in asdict(self).items() if v not in ("", None)}
 
     @classmethod
     def from_dict(cls, row: dict) -> Sample:
@@ -36,11 +46,20 @@ class Sample:
             style=str(row["style"]),
             group_id=str(row.get("group_id") or row.get("document_id") or row["id"]),
             character=str(row.get("character", "")),
+            han=str(row.get("han", "")),
             document_id=str(row.get("document_id", "")),
             corpus=str(row.get("corpus", "")),
             production=str(row.get("production", "")),
+            period=str(row.get("period", "")),
+            region=str(row.get("region", "")),
+            rendition=str(row.get("rendition", "")),
+            source_url=str(row.get("source_url", "")),
+            region_box=row.get("region_box"),
+            sha256=str(row.get("sha256", "")),
+            attribution=str(row.get("attribution", "")),
             licence=str(row.get("licence", "")),
             label_source=str(row.get("label_source", "")),
+            annotator=str(row.get("annotator", "")),
             split=str(row.get("split", "")),
             notes=str(row.get("notes", "")),
         )
@@ -120,6 +139,8 @@ def validate_manifest(
             errors.append(f"line {idx} ({sample.id}): unknown style {sample.style!r}")
         if sample.split and sample.split not in VALID_SPLITS:
             errors.append(f"line {idx} ({sample.id}): invalid split {sample.split!r}")
+        if sample.rendition and sample.rendition not in VALID_RENDITIONS:
+            errors.append(f"line {idx} ({sample.id}): invalid rendition {sample.rendition!r}")
         if sample.split:
             group_splits.setdefault(sample.group_id, set()).add(sample.split)
         if check_images:

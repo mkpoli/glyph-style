@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-from .preprocess import SIZE, prepare, tensor
+from .preprocess import MEAN, SIZE, STD, prepare, tensor
 from .schema import Prediction
 
 
@@ -30,6 +30,8 @@ class StyleClassifier:
     ) -> None:
         self.model_path = Path(model_path)
         self.prepare_mode = prepare_mode
+        self.mean = MEAN
+        self.std = STD
         suffix = self.model_path.suffix.lower()
         if suffix == ".onnx":
             self._init_onnx(device=device, size=size)
@@ -43,11 +45,13 @@ class StyleClassifier:
 
         meta_path = self.model_path.with_suffix(".json")
         if not meta_path.is_file():
-            raise FileNotFoundError(f"ONNX metadata sidecar not found: {meta_path}")
+            raise FileNotFoundError(f"ONNX model card sidecar not found: {meta_path}")
         meta = json.loads(meta_path.read_text(encoding="utf-8"))
         self.classes: list[str] = list(meta["classes"])
         self.size: int = int(size or meta.get("size", SIZE))
         self.prepare_mode = str(meta.get("prepare_mode", self.prepare_mode))
+        self.mean = float(meta.get("mean", MEAN))
+        self.std = float(meta.get("std", STD))
         self.backend = "onnx"
 
         available = ort.get_available_providers()
@@ -66,10 +70,12 @@ class StyleClassifier:
 
         resolved = ("cuda" if torch.cuda.is_available() else "cpu") if device == "auto" else device
         self._device = resolved
-        state = torch.load(self.model_path, map_location=resolved, weights_only=False)
+        state = torch.load(self.model_path, map_location=resolved, weights_only=True)
         self.classes = list(state["classes"])
         self.size = int(size or state.get("size", SIZE))
         self.prepare_mode = str(state.get("prepare_mode", self.prepare_mode))
+        self.mean = float(state.get("mean", MEAN))
+        self.std = float(state.get("std", STD))
         self.backend = "torch"
         self._model = timm.create_model(
             state["checkpoint"],
@@ -84,7 +90,11 @@ class StyleClassifier:
         if not items:
             return []
         arrays = [
-            tensor(prepare(img, size=self.size, mode=self.prepare_mode))
+            tensor(
+                prepare(img, size=self.size, mode=self.prepare_mode),
+                mean=self.mean,
+                std=self.std,
+            )
             for _, _, img in items
         ]
         batch = np.stack(arrays, axis=0)

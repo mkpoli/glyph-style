@@ -3,11 +3,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from functools import cache
+from importlib import resources
 from pathlib import Path
 
 import yaml
-
-DEFAULT_TAXONOMY_PATH = Path(__file__).resolve().parents[2] / "taxonomy" / "styles.yaml"
 
 
 @dataclass(frozen=True)
@@ -27,6 +26,7 @@ class StyleTaxonomy:
     fine: tuple[StyleEntry, ...]
     auxiliary: tuple[StyleEntry, ...]
     external_mappings: dict[str, dict[str, str]]
+    glyph_atlas_mapping: dict[str, str | None]
 
     @property
     def coarse_ids(self) -> tuple[str, ...]:
@@ -58,6 +58,13 @@ class StyleTaxonomy:
             return label
         raise ValueError(f"unknown style label: {label!r}")
 
+    def to_glyph_atlas(self, label: str) -> str | None:
+        """Map a style ID back to `glyph-atlas/data/vocab/style.yaml`, or None if unmapped."""
+        coarse = self.to_coarse(label)
+        if coarse in self.auxiliary_ids:
+            return coarse if coarse in ("mixed", "unassessed") else None
+        return self.glyph_atlas_mapping.get(coarse)
+
     def is_valid(self, label: str, *, allow_auxiliary: bool = False) -> bool:
         return label in (self.all_ids if allow_auxiliary else self.valid_style_ids)
 
@@ -80,10 +87,7 @@ class StyleTaxonomy:
         return mapping[raw_label]
 
 
-def load_taxonomy(path: Path | None = None) -> StyleTaxonomy:
-    """Load and validate a taxonomy YAML file."""
-    target = Path(path) if path is not None else DEFAULT_TAXONOMY_PATH
-    raw = yaml.safe_load(target.read_text(encoding="utf-8"))
+def _parse_taxonomy(raw: dict) -> StyleTaxonomy:
     coarse_list: list[StyleEntry] = []
     fine_list: list[StyleEntry] = []
     seen: set[str] = set()
@@ -137,9 +141,19 @@ def load_taxonomy(path: Path | None = None) -> StyleTaxonomy:
         fine=tuple(fine_list),
         auxiliary=tuple(aux_list),
         external_mappings=dict(raw.get("external_mappings", {})),
+        glyph_atlas_mapping=dict(raw.get("glyph_atlas_mapping", {})),
     )
+
+
+def load_taxonomy(path: Path | None = None) -> StyleTaxonomy:
+    """Load and validate a taxonomy YAML file (defaults to the packaged `styles.yaml`)."""
+    if path is not None:
+        text = Path(path).read_text(encoding="utf-8")
+    else:
+        text = resources.files("glyph_style.data").joinpath("styles.yaml").read_text(encoding="utf-8")
+    return _parse_taxonomy(yaml.safe_load(text))
 
 
 @cache
 def default_taxonomy() -> StyleTaxonomy:
-    return load_taxonomy(DEFAULT_TAXONOMY_PATH)
+    return load_taxonomy()

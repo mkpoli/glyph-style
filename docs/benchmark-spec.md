@@ -2,10 +2,10 @@
 
 ## Open-weights licence policy
 
-Released `glyph-style` model weights must be openly redistributable:
-
-- **Training data for released weights**: Only open corpora and fonts whose licences permit redistribution of derived weights (e.g. CC BY-SA 4.0, CC0, MIT, SIL OFL 1.1, public domain). Examples include Glyph Atlas crops (HNG, CODH, CODH Tensho, public-domain woodblock editions) and open-source CJK fonts.
-- **Non-commercial external datasets (e.g. Calli-Tongji, CC BY-NC 4.0)**: May be used strictly as **external evaluation benchmarks** to compare against published baselines, never as training data for released checkpoints.
+- **Code**: MIT.
+- **Released weights**: Trained exclusively on open-licence sources (CC BY-SA 4.0, CC0, MIT, SIL OFL 1.1, public domain). Because share-alike status for weights trained on CC BY-SA corpora is unsettled, released weights trained on CC BY-SA data are published under **CC BY-SA 4.0** in **ONNX** format with a JSON model card (`classes`, `taxonomy_version`, `backbone`, `size`, `prepare_mode`, `mean`, `std`, `manifest_sha256`, `licence`).
+- **Pretrained backbones**: Default training starts from `convnext_tiny.fb_in22k_ft_in1k` (Apache-2.0 weights pretrained on ImageNet). Use `--no-pretrained` when strict from-scratch provenance is required.
+- **Non-commercial external datasets (e.g. Calli-Tongji, CC BY-NC 4.0)**: Supported strictly as read-only external evaluation benchmarks via `training/train_baseline.py --eval-calli-tongji`, never in training data for released checkpoints.
 
 ## Manifest format (`manifest.jsonl`)
 
@@ -13,18 +13,22 @@ Each benchmark or training split is stored as UTF-8 JSON Lines, one record per c
 
 ```json
 {
-  "id": "hng:12345",
-  "image": "crops/hng/12345.png",
-  "style": "regular",
-  "character": "漢",
-  "document_id": "hng:kaicheng",
-  "group_id": "hng:kaicheng",
-  "corpus": "hng",
-  "production": "inscribed/stone",
+  "id": "codh-tensho:TE00003:00001",
+  "image": "crops/codh-tensho/a1b2c3d4e5f60708.png",
+  "style": "seal",
+  "group_id": "codh-tensho:TE00003",
+  "character": "𽀀",
+  "han": "一",
+  "document_id": "codh-tensho:TE00003",
+  "corpus": "codh-tensho",
+  "rendition": "scan",
+  "source_url": "https://kokusho.nijl.ac.jp/api/iiif/...",
+  "region_box": {"x": 1872, "y": 1003, "w": 155, "h": 16},
+  "sha256": "...",
+  "attribution": "CODH 篆書データセット (国文研・CODH)",
   "licence": "CC BY-SA 4.0",
-  "label_source": "document-confirmed",
-  "split": "test",
-  "notes": ""
+  "label_source": "unit-verified",
+  "split": "test"
 }
 ```
 
@@ -34,27 +38,26 @@ Each benchmark or training split is stored as UTF-8 JSON Lines, one record per c
 | --- | --- | --- |
 | `id` | string | Unique sample identifier within the manifest |
 | `image` | string | Path to the crop image, relative to the manifest directory |
-| `style` | string | Canonical coarse or fine label from `taxonomy/styles.yaml` |
-| `group_id` | string | Grouping key for leak-free splits (document ID, calligrapher name, or font family) |
+| `style` | string | Canonical coarse or fine label from `src/glyph_style/data/styles.yaml` |
+| `group_id` | string | Grouping key for leak-free splits (document ID, monument, calligrapher, or font family) |
 
-### Recommended fields
+### Provenance and paleographic metadata
 
-- `character`: Unicode character or IDS string (if known).
-- `document_id`: Source document or book identifier.
-- `corpus`: Source dataset name (e.g. `hng`, `codh-full`, `codh-tensho`, `open-fonts`).
-- `production`: Optional production method from `glyph-atlas` `production.yaml`.
-- `licence`: Licence string for the source crop.
-- `label_source`: Provenance of the label (`human-crop`, `document-confirmed`, `unit-verified`, `synthetic-font`).
-- `split`: One of `train`, `val`, `test` (optional for unsplit pools).
+- `character`: Source character or codepoint (may be in Unicode 18 Small Seal block `U+3D000–U+3FC3F`).
+- `han`: Modern Han equivalent so the same character can be compared across styles.
+- `source_url`, `region_box`, `sha256`, `attribution`, `licence`: Reproducibility and attribution fields.
+- `production`, `period`, `region`, `rendition` (`photo`, `scan`, `rubbing`, `hand-traced`, `font`), `annotator`, `label_source` (`human-crop`, `document-confirmed`, `unit-verified`, `synthetic-font`).
 
-## Split discipline (no hand or document leakage)
+## Split discipline and anti-confounding rules
 
-Never split crops randomly by image. Every crop sharing a `group_id` (same calligrapher, same manuscript/edition, or same font family) must belong to a single split (`train`, `val`, or `test`). Splitting by image measures writer/edition memorisation rather than style generalisation.
+1. **Group-level splits only**: Every crop sharing a `group_id` must belong to a single split (`train`, `val`, or `test`).
+2. **Multi-corpus test requirement**: Any frozen benchmark used to rank models must draw each tested style from at least two independent corpora/sources to avoid measuring corpus-artifact classification.
+3. **Crop-verified test labels**: Document-inherited labels (`document-confirmed`) are acceptable for training pools; frozen test splits should be crop-verified (`human-crop`) using `glyph-style annotate` in blind mode.
 
 ## Evaluation metrics
 
-Every benchmark run reports:
+`glyph-style eval` reports:
 
-1. **Coarse metrics** (all fine labels collapsed to their 7 coarse parents): accuracy, macro F1, per-class precision/recall/F1, and confusion matrix.
-2. **Fine metrics** (when fine labels are present in both truth and predictions): accuracy, macro F1, and per-subtype recall.
-3. **Per-group breakdown**: accuracy and predicted distribution per `group_id` (document, calligrapher, or font family) to expose domain shift and outlier hands.
+1. **Coarse metrics** (all fine labels collapsed to their coarse parents; missing predictions counted as errors, never dropped): accuracy, macro F1, per-class precision/recall/F1, and confusion matrix.
+2. **Fine metrics** (evaluated only on samples with fine ground-truth labels, reporting `coarse_only_predictions` separately).
+3. **Group-macro accuracy** (`group_macro_accuracy`) and **per-corpus accuracy** (`per_corpus`), plus full `per_group` breakdowns.
