@@ -1,0 +1,18 @@
+cff-version: 1.2.0
+message: "If you use glyph-style, cite the repository and the benchmark datasets you evaluate on."
+title: glyph-style
+abstract: Classify CJK script and typeface styles from single-character crops, with open benchmarks and annotation tools.
+type: software
+version: 0.1.0
+date-released: 2026-12-09
+license: MIT
+authors:
+  - name: mkpoli
+repository-code: https://github.com/mkpoli/glyph-style
+keywords:
+  - CJK
+  - hanzi
+  - calligraphy
+  - typography
+  - typeface classification
+  - paleography

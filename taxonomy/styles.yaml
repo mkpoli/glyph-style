@@ -1,0 +1,136 @@
+# Hierarchical CJK script and typeface style taxonomy (書體分類體系).
+#
+# Each coarse style matches `glyph-atlas/data/vocab/style.yaml` (`seal`, `clerical`,
+# `regular`, `running`, `cursive`, `ming`, `gothic`). Subtypes use `<coarse>/<fine>`
+# paths so annotations and models can be evaluated at both coarse and fine granularity.
+#
+# Production method (woodblock, movable type, handwritten, inscribed) is intentionally
+# orthogonal and stored as optional sample metadata rather than a style class.
+
+version: 1
+
+coarse:
+  - id: seal
+    en: Seal script
+    zh: 篆書
+    ja: 篆書
+    definition: Pre-clerical curved and symmetrical forms, including small seal (小篆) and large seal (大篆).
+    subtypes:
+      - id: seal/small
+        en: Small seal
+        zh: 小篆
+        ja: 小篆
+        definition: Standardised Qin–Han small seal forms with even, rounded strokes.
+      - id: seal/large
+        en: Large seal / bronze
+        zh: 大篆・金文
+        ja: 大篆・金文
+        definition: Pre-Qin bronze, stone drum, and Zhou-era seal forms.
+
+  - id: clerical
+    en: Clerical script
+    zh: 隸書
+    ja: 隷書
+    definition: Broad, flattened script with wave-like horizontal endings (波磔) and angular turns.
+    subtypes:
+      - id: clerical/han
+        en: Han clerical
+        zh: 漢隸・八分
+        ja: 漢隷・八分
+        definition: Classical Han stele and bamboo-slip clerical with pronounced flaring tails.
+      - id: clerical/modern
+        en: Modern clerical typeface
+        zh: 現代隸書體
+        ja: 現代隷書体
+        definition: Typeface or contemporary stylised clerical forms.
+
+  - id: regular
+    en: Regular script
+    zh: 楷書
+    ja: 楷書
+    definition: Standardised square script with distinct, unjoined strokes, from brush hands to woodblock and movable-type Kai.
+    subtypes:
+      - id: regular/brush
+        en: Brush regular
+        zh: 手寫楷書・碑帖楷書
+        ja: 肉筆楷書・碑帖楷書
+        definition: Handwritten manuscripts and stele rubbings in regular script.
+      - id: regular/woodblock
+        en: Woodblock regular
+        zh: 木刻楷書（宋元刻本等）
+        ja: 木版楷書（宋元版等）
+        definition: Carved woodblock regular script (e.g. Song and Yuan dynasty editions in Ou/Yan/Liu styles) prior to rigid Ming/Song standardisation.
+      - id: regular/typeface
+        en: Regular typeface
+        zh: 楷體・清朝體
+        ja: 楷書体・清朝体
+        definition: Movable-type, phototypeset, or digital Kai typefaces.
+
+  - id: running
+    en: Running script
+    zh: 行書
+    ja: 行書
+    definition: Semi-cursive script with fluid stroke connections while preserving recognisable structure.
+
+  - id: cursive
+    en: Cursive script
+    zh: 草書
+    ja: 草書
+    definition: Highly abbreviated and connected script (including kuzushiji and wild cursive).
+
+  - id: ming
+    en: Ming / Song style
+    zh: 宋體・明朝體
+    ja: 明朝体
+    definition: Print serif styles characterised by horizontal–vertical stroke contrast and triangular or brush-derived terminals.
+    subtypes:
+      - id: ming/old
+        en: Old-style Ming / woodblock Song
+        zh: 老宋體・木刻宋體（康熙字典體等）
+        ja: 古活字・整版明朝体（康熙字典体等）
+        definition: Late-Ming and Qing woodblock or early movable-type Song/Ming (匠體字) with organic modulation and softer serifs.
+      - id: ming/modern
+        en: Modern Ming / Song
+        zh: 現代宋體・鉛字明朝體
+        ja: 現代明朝体・鉛活字明朝体
+        definition: Lead movable-type, phototypeset, and digital Ming/Song with geometric stroke contrast and sharp triangular serifs.
+      - id: ming/fangsong
+        en: Fangsong (imitation Song)
+        zh: 仿宋體
+        ja: 宋朝体・仿宋体
+        definition: Intermediate style between Kai and Ming with relatively even thin strokes, slightly tilted horizontals, and calligraphic terminals.
+
+  - id: gothic
+    en: Gothic / Sans-serif
+    zh: 黑體
+    ja: ゴシック体
+    definition: Modern print styles with nearly uniform stroke width and minimal or absent serifs.
+    subtypes:
+      - id: gothic/square
+        en: Square Gothic
+        zh: 方黑體・角ゴシック
+        ja: 角ゴシック体
+        definition: Sans-serif strokes with squared terminals.
+      - id: gothic/rounded
+        en: Rounded Gothic
+        zh: 圓體・丸ゴシック
+        ja: 丸ゴシック体
+        definition: Sans-serif strokes with rounded terminals.
+
+# Auxiliary labels valid for annotation / document-level triage, excluded from core single-glyph classes.
+auxiliary:
+  - id: mixed
+    en: Mixed
+    definition: Multiple styles present in the same item or document.
+  - id: unassessed
+    en: Unassessed
+    definition: Style has not yet been judged by a human reviewer.
+
+# Mapping from external dataset labels to canonical taxonomy IDs.
+external_mappings:
+  calli_tongji:
+    篆: seal
+    隶: clerical
+    楷: regular
+    行: running
+    草: cursive

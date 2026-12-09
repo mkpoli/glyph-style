@@ -1,0 +1,48 @@
+{
+  "total_samples": 396,
+  "total_groups": 33,
+  "by_style": {
+    "cursive": 96,
+    "regular": 120,
+    "running": 120,
+    "seal": 60
+  },
+  "by_split": {
+    "test": 84,
+    "train": 240,
+    "val": 72
+  },
+  "by_corpus": {
+    "codh-full": 264,
+    "codh-tensho": 60,
+    "hng": 72
+  },
+  "by_style_and_split": {
+    "cursive": {
+      "test": 24,
+      "train": 60,
+      "val": 12
+    },
+    "regular": {
+      "test": 24,
+      "train": 72,
+      "val": 24
+    },
+    "running": {
+      "test": 24,
+      "train": 72,
+      "val": 24
+    },
+    "seal": {
+      "test": 12,
+      "train": 36,
+      "val": 12
+    }
+  },
+  "groups_per_style": {
+    "cursive": 8,
+    "regular": 10,
+    "running": 10,
+    "seal": 5
+  }
+}

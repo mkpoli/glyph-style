@@ -1,0 +1,162 @@
+"""Command-line interface for glyph-style."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Annotated
+
+import typer
+from PIL import Image
+
+from .annotate import render_annotation_page
+from .metrics import evaluate
+from .model import StyleClassifier
+from .schema import read_manifest, read_predictions, validate_manifest, write_predictions
+from .taxonomy import default_taxonomy
+
+app = typer.Typer(help="Classify CJK script and typeface styles (書體) from single-character crops.")
+
+IMAGE_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff"})
+
+
+@app.command()
+def taxonomy(
+    as_json: Annotated[bool, typer.Option("--json", help="Emit taxonomy as JSON.")] = False,
+) -> None:
+    """Print the hierarchical style taxonomy."""
+    tax = default_taxonomy()
+    if as_json:
+        payload = {
+            "version": tax.version,
+            "coarse": [
+                {
+                    "id": c.id,
+                    "en": c.en,
+                    "zh": c.zh,
+                    "ja": c.ja,
+                    "subtypes": [s.id for s in tax.subtypes_of(c.id)],
+                }
+                for c in tax.coarse
+            ],
+        }
+        typer.echo(json.dumps(payload, ensure_ascii=False, indent=2))
+        return
+    for entry in tax.coarse:
+        subs = ", ".join(s.id for s in tax.subtypes_of(entry.id)) or "-"
+        typer.echo(f"{entry.id:10s}  {entry.zh or entry.en:12s}  subtypes: {subs}")
+
+
+@app.command()
+def validate(
+    manifest: Annotated[Path, typer.Argument(help="Path to manifest.jsonl.")],
+    check_images: Annotated[bool, typer.Option("--check-images", help="Verify image files exist.")] = False,
+    allow_auxiliary: Annotated[
+        bool, typer.Option("--allow-auxiliary", help="Allow mixed/unassessed.")
+    ] = False,
+) -> None:
+    """Validate a benchmark or annotation manifest JSONL."""
+    errors = validate_manifest(
+        manifest,
+        check_images=check_images,
+        allow_auxiliary=allow_auxiliary,
+    )
+    if errors:
+        for err in errors:
+            typer.echo(f"error: {err}", err=True)
+        raise typer.Exit(code=1)
+    samples = read_manifest(manifest)
+    typer.echo(f"OK: {len(samples)} samples valid ({manifest})")
+
+
+@app.command()
+def annotate(
+    manifest: Annotated[Path, typer.Argument(help="Path to manifest.jsonl.")],
+    out: Annotated[Path, typer.Option("--out", "-o", help="Output HTML path.")] = Path("work/review.html"),
+    limit: Annotated[int, typer.Option("--limit", help="Maximum crops to include (0 = all).")] = 200,
+    title: Annotated[str, typer.Option("--title", help="HTML page title.")] = "glyph-style Annotation",
+    no_embed: Annotated[
+        bool, typer.Option("--no-embed", help="Link images instead of embedding PNGs.")
+    ] = False,
+) -> None:
+    """Generate a self-contained HTML annotation page from a manifest."""
+    samples = read_manifest(manifest)
+    if limit > 0:
+        samples = samples[:limit]
+    html_text = render_annotation_page(
+        samples,
+        manifest.parent,
+        title=title,
+        embed_images=not no_embed,
+    )
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(html_text, encoding="utf-8")
+    typer.echo(f"Wrote {len(samples)} crops to {out}")
+
+
+@app.command()
+def predict(
+    source: Annotated[Path, typer.Argument(help="Manifest JSONL, image file, or directory of images.")],
+    model: Annotated[Path, typer.Option("--model", "-m", help="Path to .onnx or .pt checkpoint.")],
+    out: Annotated[Path | None, typer.Option("--out", "-o", help="Write predictions JSONL here.")] = None,
+    device: Annotated[str, typer.Option("--device", help="Device: auto, cpu, or cuda.")] = "auto",
+    batch_size: Annotated[int, typer.Option("--batch-size", help="Batch size.")] = 64,
+    mode: Annotated[
+        str, typer.Option("--mode", help="Preparation mode: binarise or grayscale.")
+    ] = "binarise",
+) -> None:
+    """Run style inference on a manifest, image, or directory."""
+    clf = StyleClassifier(model, device=device, prepare_mode=mode)
+    targets: list[tuple[str, str, Path]] = []
+    if source.is_file() and source.suffix.lower() == ".jsonl":
+        for sample in read_manifest(source):
+            targets.append((sample.id, sample.image, (source.parent / sample.image).resolve()))
+    elif source.is_file():
+        targets.append((source.stem, source.name, source.resolve()))
+    elif source.is_dir():
+        for path in sorted(source.rglob("*")):
+            if path.is_file() and path.suffix.lower() in IMAGE_SUFFIXES:
+                rel = path.relative_to(source).as_posix()
+                targets.append((rel, rel, path))
+    else:
+        raise typer.BadParameter(f"source not found: {source}")
+
+    predictions = []
+    batch: list[tuple[str, str, Image.Image]] = []
+    for sample_id, image_ref, path in targets:
+        with Image.open(path) as img:
+            batch.append((sample_id, image_ref, img.copy()))
+        if len(batch) >= batch_size:
+            predictions.extend(clf.predict_batch(batch))
+            batch.clear()
+    if batch:
+        predictions.extend(clf.predict_batch(batch))
+
+    if out is not None:
+        write_predictions(out, predictions)
+        typer.echo(f"Wrote {len(predictions)} predictions to {out}")
+    else:
+        for pred in predictions:
+            typer.echo(json.dumps(pred.to_dict(), ensure_ascii=False))
+
+
+@app.command("eval")
+def eval_cmd(
+    manifest: Annotated[Path, typer.Argument(help="Ground-truth manifest.jsonl.")],
+    predictions: Annotated[Path, typer.Argument(help="Predictions JSONL.")],
+    split: Annotated[
+        str | None, typer.Option("--split", help="Evaluate only this split (train/val/test).")
+    ] = None,
+    out: Annotated[Path | None, typer.Option("--out", "-o", help="Optional JSON report output path.")] = None,
+) -> None:
+    """Evaluate predictions against a ground-truth manifest."""
+    report = evaluate(
+        read_manifest(manifest),
+        read_predictions(predictions),
+        split=split,
+    )
+    rendered = json.dumps(report, ensure_ascii=False, indent=2)
+    if out is not None:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(rendered + "\n", encoding="utf-8")
+        typer.echo(f"Wrote evaluation report to {out}")
+    typer.echo(rendered)

@@ -1,0 +1,136 @@
+"""Manifest and prediction JSONL schemas and validation."""
+from __future__ import annotations
+
+import json
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+from .taxonomy import StyleTaxonomy, default_taxonomy
+
+VALID_SPLITS = frozenset({"train", "val", "test"})
+
+
+@dataclass
+class Sample:
+    id: str
+    image: str
+    style: str
+    group_id: str
+    character: str = ""
+    document_id: str = ""
+    corpus: str = ""
+    production: str = ""
+    licence: str = ""
+    label_source: str = ""
+    split: str = ""
+    notes: str = ""
+
+    def to_dict(self) -> dict:
+        return {k: v for k, v in asdict(self).items() if v != ""}
+
+    @classmethod
+    def from_dict(cls, row: dict) -> Sample:
+        return cls(
+            id=str(row["id"]),
+            image=str(row["image"]),
+            style=str(row["style"]),
+            group_id=str(row.get("group_id") or row.get("document_id") or row["id"]),
+            character=str(row.get("character", "")),
+            document_id=str(row.get("document_id", "")),
+            corpus=str(row.get("corpus", "")),
+            production=str(row.get("production", "")),
+            licence=str(row.get("licence", "")),
+            label_source=str(row.get("label_source", "")),
+            split=str(row.get("split", "")),
+            notes=str(row.get("notes", "")),
+        )
+
+
+@dataclass
+class Prediction:
+    id: str
+    style: str
+    probabilities: dict[str, float] = field(default_factory=dict)
+    image: str = ""
+    model: str = ""
+
+    def to_dict(self) -> dict:
+        return {k: v for k, v in asdict(self).items() if v not in ("", {})}
+
+    @classmethod
+    def from_dict(cls, row: dict) -> Prediction:
+        return cls(
+            id=str(row["id"]),
+            style=str(row["style"]),
+            probabilities={str(k): float(v) for k, v in row.get("probabilities", row.get("p", {})).items()},
+            image=str(row.get("image", "")),
+            model=str(row.get("model", "")),
+        )
+
+
+def read_manifest(path: Path) -> list[Sample]:
+    samples: list[Sample] = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if line.strip():
+            samples.append(Sample.from_dict(json.loads(line)))
+    return samples
+
+
+def write_manifest(path: Path, samples: list[Sample]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", encoding="utf-8") as handle:
+        for sample in samples:
+            handle.write(json.dumps(sample.to_dict(), ensure_ascii=False) + "\n")
+
+
+def read_predictions(path: Path) -> list[Prediction]:
+    preds: list[Prediction] = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if line.strip():
+            preds.append(Prediction.from_dict(json.loads(line)))
+    return preds
+
+
+def write_predictions(path: Path, predictions: list[Prediction]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", encoding="utf-8") as handle:
+        for pred in predictions:
+            handle.write(json.dumps(pred.to_dict(), ensure_ascii=False) + "\n")
+
+
+def validate_manifest(
+    path: Path,
+    *,
+    taxonomy: StyleTaxonomy | None = None,
+    check_images: bool = False,
+    allow_auxiliary: bool = False,
+) -> list[str]:
+    """Validate a manifest JSONL file and return a list of error strings (empty if valid)."""
+    tax = taxonomy or default_taxonomy()
+    errors: list[str] = []
+    samples = read_manifest(path)
+    seen_ids: set[str] = set()
+    group_splits: dict[str, set[str]] = {}
+
+    for idx, sample in enumerate(samples, start=1):
+        if sample.id in seen_ids:
+            errors.append(f"line {idx}: duplicate sample id {sample.id!r}")
+        seen_ids.add(sample.id)
+        if not tax.is_valid(sample.style, allow_auxiliary=allow_auxiliary):
+            errors.append(f"line {idx} ({sample.id}): unknown style {sample.style!r}")
+        if sample.split and sample.split not in VALID_SPLITS:
+            errors.append(f"line {idx} ({sample.id}): invalid split {sample.split!r}")
+        if sample.split:
+            group_splits.setdefault(sample.group_id, set()).add(sample.split)
+        if check_images:
+            img_path = (path.parent / sample.image).resolve()
+            if not img_path.is_file():
+                errors.append(f"line {idx} ({sample.id}): missing image {sample.image!r}")
+
+    for group_id, splits in sorted(group_splits.items()):
+        if len(splits) > 1:
+            errors.append(
+                f"group leakage: group_id {group_id!r} appears in multiple splits: {sorted(splits)}"
+            )
+
+    return errors

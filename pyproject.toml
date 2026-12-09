@@ -1,0 +1,53 @@
+[project]
+name = "glyph-style"
+version = "0.1.0"
+description = "Classify CJK script and typeface styles (書體) from single-character crops"
+readme = "README.md"
+requires-python = ">=3.12"
+license = "MIT"
+authors = [{ name = "mkpoli" }]
+keywords = ["cjk", "hanzi", "paleography", "calligraphy", "typography", "typeface", "style-classification"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Topic :: Scientific/Engineering :: Image Processing",
+    "Topic :: Text Processing :: Linguistic",
+]
+dependencies = [
+    "numpy>=2",
+    "pillow>=11",
+    "pyyaml>=6",
+    "scipy>=1.14",
+    "typer>=0.16",
+]
+
+[project.optional-dependencies]
+cpu = ["onnxruntime>=1.22"]
+gpu = ["onnxruntime-gpu>=1.22"]
+
+[project.scripts]
+glyph-style = "glyph_style.cli:app"
+
+[dependency-groups]
+dev = ["pytest>=8", "ruff>=0.12"]
+train = ["timm>=1.0", "torch>=2.5"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/glyph_style"]
+
+[tool.ruff]
+line-length = 110
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
