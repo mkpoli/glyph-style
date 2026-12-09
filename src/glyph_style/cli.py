@@ -9,6 +9,7 @@ import typer
 from PIL import Image
 
 from .annotate import render_annotation_page, select_stratified
+from .atlas_sync import build_atlas_batches, post_atlas_batches
 from .metrics import evaluate
 from .model import StyleClassifier
 from .schema import read_manifest, read_predictions, validate_manifest, write_predictions
@@ -80,12 +81,15 @@ def annotate(
         bool, typer.Option("--show-initial", help="Show initial labels as dashed hints (default blind).")
     ] = False,
     annotator: Annotated[str, typer.Option("--annotator", help="Default annotator handle.")] = "",
-    title: Annotated[str, typer.Option("--title", help="HTML page title.")] = "glyph-style Annotation",
+    atlas_url: Annotated[
+        str, typer.Option("--atlas-url", help="Optional Glyph Atlas base URL for direct /atlas/styles sync.")
+    ] = "",
+    title: Annotated[str, typer.Option("--title", help="HTML page title.")] = "書體辨識",
     no_embed: Annotated[
         bool, typer.Option("--no-embed", help="Link images instead of embedding PNGs.")
     ] = False,
 ) -> None:
-    """Generate a self-contained HTML crop-level annotation page from a manifest."""
+    """Generate a self-contained HTML crop-level quiz annotation page from a manifest."""
     samples = select_stratified(read_manifest(manifest), limit=limit, seed=seed)
     html_text = render_annotation_page(
         samples,
@@ -94,6 +98,7 @@ def annotate(
         embed_images=not no_embed,
         blind=not show_initial,
         annotator=annotator,
+        atlas_url=atlas_url,
     )
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(html_text, encoding="utf-8")
@@ -167,3 +172,31 @@ def eval_cmd(
         out.write_text(rendered + "\n", encoding="utf-8")
         typer.echo(f"Wrote evaluation report to {out}")
     typer.echo(rendered)
+
+
+@app.command("sync-atlas")
+def sync_atlas(
+    annotations: Annotated[Path, typer.Argument(help="Confirmed annotations JSONL.")],
+    out: Annotated[
+        Path | None, typer.Option("--out", "-o", help="Write `/atlas/styles` batch JSON here.")
+    ] = None,
+    api_url: Annotated[
+        str, typer.Option("--api-url", help="POST batches directly to `<api-url>/atlas/styles`.")
+    ] = "",
+    cookie: Annotated[str, typer.Option("--cookie", help="Optional session Cookie header.")] = "",
+    bearer: Annotated[str, typer.Option("--bearer", help="Optional Bearer token.")] = "",
+) -> None:
+    """Map confirmed annotations to Glyph Atlas `/atlas/styles` batches and optionally POST them."""
+    plan = build_atlas_batches(read_manifest(annotations))
+    if out is not None:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(plan.batches, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    summary = {
+        "mapped": plan.mapped_count,
+        "skipped": plan.skipped_count,
+        "skipped_styles": plan.skipped_styles,
+        "batches": len(plan.batches),
+    }
+    if api_url:
+        summary["sync"] = post_atlas_batches(plan.batches, api_url, cookie=cookie, bearer=bearer)
+    typer.echo(json.dumps(summary, ensure_ascii=False, indent=2))
