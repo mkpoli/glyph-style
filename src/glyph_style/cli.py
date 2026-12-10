@@ -94,6 +94,9 @@ def annotate(
     max_per_group: Annotated[
         int, typer.Option("--max-per-group", help="Cap crops per document/book when using --predictions.")
     ] = 3,
+    max_per_corpus: Annotated[
+        int, typer.Option("--max-per-corpus", help="Cap crops per corpus/edition (0 = unlimited).")
+    ] = 0,
     max_confidence: Annotated[
         float, typer.Option("--max-confidence", help="Drop agreeing crops above this confidence (0-1).")
     ] = 0.85,
@@ -110,6 +113,7 @@ def annotate(
                 raw,
                 read_predictions(predictions),
                 max_per_group=max_per_group,
+                max_per_corpus=max_per_corpus,
                 max_confidence=max_confidence,
                 limit=limit,
             )
@@ -251,6 +255,9 @@ def serve(
     max_per_group: Annotated[
         int, typer.Option("--max-per-group", help="Cap crops per book/document when using --predictions.")
     ] = 3,
+    max_per_corpus: Annotated[
+        int, typer.Option("--max-per-corpus", help="Cap crops per corpus/edition (0 = unlimited).")
+    ] = 0,
     max_confidence: Annotated[
         float, typer.Option("--max-confidence", help="Drop agreeing crops above this confidence (0-1).")
     ] = 0.85,
@@ -268,6 +275,7 @@ def serve(
         atlas_url=atlas_url,
         predictions_path=predictions,
         max_per_group=max_per_group,
+        max_per_corpus=max_per_corpus,
         max_confidence=max_confidence,
     )
     typer.echo(f"Serving glyph-style quiz on http://{host}:{port}/ -> auto-saving to {out}")

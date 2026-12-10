@@ -64,6 +64,7 @@ def create_server(
     title: str = "書體辨識",
     predictions_path: Path | None = None,
     max_per_group: int = 0,
+    max_per_corpus: int = 0,
     max_confidence: float | None = 0.85,
 ) -> ThreadingHTTPServer:
     """Create a ThreadingHTTPServer serving the quiz UI with live auto-save."""
@@ -76,6 +77,7 @@ def create_server(
             preds,
             already_annotated=set(store.answers()),
             max_per_group=max_per_group or 3,
+            max_per_corpus=max_per_corpus,
             max_confidence=max_confidence,
             limit=limit,
         )

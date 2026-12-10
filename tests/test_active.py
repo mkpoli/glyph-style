@@ -27,3 +27,16 @@ def test_select_active_queue_prioritises_uncertain_and_caps_per_group():
     assert ids[0] == "dis1"
     assert ids[1:] == ["unc0", "unc1"]
     assert all(not i.startswith("easy") for i in ids)
+
+
+def test_select_active_queue_caps_multi_volume_corpus():
+    samples = [
+        Sample(id=f"kx{i}", image="x.png", style="unassessed", group_id=f"kx:vol{i}", corpus="kangxi")
+        for i in range(6)
+    ]
+    preds = [
+        Prediction(id=f"kx{i}", style="ming", probabilities={"ming": 0.6, "regular": 0.4})
+        for i in range(6)
+    ]
+    queue = select_active_queue(samples, preds, max_per_group=3, max_per_corpus=2, max_confidence=0.85)
+    assert len(queue) == 2

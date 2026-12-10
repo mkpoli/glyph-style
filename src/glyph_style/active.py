@@ -38,6 +38,7 @@ def select_active_queue(
     *,
     already_annotated: set[str] | None = None,
     max_per_group: int = 3,
+    max_per_corpus: int = 0,
     max_confidence: float | None = 0.85,
     limit: int = 0,
     taxonomy: StyleTaxonomy | None = None,
@@ -93,11 +94,16 @@ def select_active_queue(
 
     selected: list[ScoredSample] = []
     per_group: Counter[str] = Counter()
+    per_corpus: Counter[str] = Counter()
     for item in scored:
         if max_per_group > 0 and per_group[item.sample.group_id] >= max_per_group:
             continue
+        corpus_key = item.sample.corpus or item.sample.group_id
+        if max_per_corpus > 0 and per_corpus[corpus_key] >= max_per_corpus:
+            continue
         selected.append(item)
         per_group[item.sample.group_id] += 1
+        per_corpus[corpus_key] += 1
         if limit > 0 and len(selected) >= limit:
             break
     return selected
