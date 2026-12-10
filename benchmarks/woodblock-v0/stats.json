@@ -1,0 +1,8 @@
+{
+  "total_samples": 150,
+  "by_corpus": {
+    "guangyun-song": 50,
+    "kangxi-zidian-wul": 50,
+    "yupian-yuan": 50
+  }
+}

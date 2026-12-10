@@ -1,0 +1,25 @@
+{
+  "total_samples": 540,
+  "total_groups": 9,
+  "by_style": {
+    "gothic/square": 240,
+    "ming/modern": 240,
+    "seal/small": 60
+  },
+  "by_split": {
+    "test": 120,
+    "train": 300,
+    "val": 120
+  },
+  "by_group": {
+    "font:droid-sans-fallback": 60,
+    "font:genzui-sans": 60,
+    "font:ipamj-mincho": 60,
+    "font:jigmo": 60,
+    "font:noto-sans-cjk": 60,
+    "font:noto-serif-cjk": 60,
+    "font:plangothic": 60,
+    "font:sealie": 60,
+    "font:shippori-mincho": 60
+  }
+}
