@@ -8,6 +8,7 @@ from typing import Annotated
 import typer
 from PIL import Image
 
+from .active import select_active_queue
 from .annotate import render_annotation_page, select_stratified
 from .atlas_sync import build_atlas_batches, post_atlas_batches
 from .metrics import evaluate
@@ -86,12 +87,35 @@ def annotate(
         str, typer.Option("--atlas-url", help="Optional Glyph Atlas base URL for direct /atlas/styles sync.")
     ] = "",
     title: Annotated[str, typer.Option("--title", help="HTML page title.")] = "書體辨識",
+    predictions: Annotated[
+        Path | None,
+        typer.Option("--predictions", help="Optional predictions JSONL to surface only uncertain crops."),
+    ] = None,
+    max_per_group: Annotated[
+        int, typer.Option("--max-per-group", help="Cap crops per document/book when using --predictions.")
+    ] = 3,
+    max_confidence: Annotated[
+        float, typer.Option("--max-confidence", help="Drop agreeing crops above this confidence (0-1).")
+    ] = 0.85,
     no_embed: Annotated[
         bool, typer.Option("--no-embed", help="Link images instead of embedding PNGs.")
     ] = False,
 ) -> None:
     """Generate a self-contained HTML crop-level quiz annotation page from a manifest."""
-    samples = select_stratified(read_manifest(manifest), limit=limit, seed=seed)
+    raw = read_manifest(manifest)
+    if predictions is not None:
+        samples = [
+            item.sample
+            for item in select_active_queue(
+                raw,
+                read_predictions(predictions),
+                max_per_group=max_per_group,
+                max_confidence=max_confidence,
+                limit=limit,
+            )
+        ]
+    else:
+        samples = select_stratified(raw, limit=limit, seed=seed)
     html_text = render_annotation_page(
         samples,
         manifest.parent,
@@ -220,6 +244,16 @@ def serve(
     atlas_url: Annotated[
         str, typer.Option("--atlas-url", help="Optional Glyph Atlas URL for /atlas/styles sync.")
     ] = "https://glyphatlas.org",
+    predictions: Annotated[
+        Path | None,
+        typer.Option("--predictions", help="Predictions JSONL to surface only low-confidence crops."),
+    ] = None,
+    max_per_group: Annotated[
+        int, typer.Option("--max-per-group", help="Cap crops per book/document when using --predictions.")
+    ] = 3,
+    max_confidence: Annotated[
+        float, typer.Option("--max-confidence", help="Drop agreeing crops above this confidence (0-1).")
+    ] = 0.85,
 ) -> None:
     """Serve the quiz UI locally and auto-save every annotation directly to JSONL."""
     server = create_server(
@@ -232,6 +266,9 @@ def serve(
         blind=not show_initial,
         annotator=annotator,
         atlas_url=atlas_url,
+        predictions_path=predictions,
+        max_per_group=max_per_group,
+        max_confidence=max_confidence,
     )
     typer.echo(f"Serving glyph-style quiz on http://{host}:{port}/ -> auto-saving to {out}")
     try:

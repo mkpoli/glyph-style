@@ -9,8 +9,9 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from .active import select_active_queue
 from .annotate import render_annotation_page, select_stratified
-from .schema import Sample, read_manifest
+from .schema import Sample, read_manifest, read_predictions
 
 
 class AnnotationStore:
@@ -61,10 +62,26 @@ def create_server(
     annotator: str = "",
     atlas_url: str = "",
     title: str = "書體辨識",
+    predictions_path: Path | None = None,
+    max_per_group: int = 0,
+    max_confidence: float | None = 0.85,
 ) -> ThreadingHTTPServer:
     """Create a ThreadingHTTPServer serving the quiz UI with live auto-save."""
     store = AnnotationStore(out_path)
-    all_samples: list[Sample] = select_stratified(read_manifest(manifest_path), limit=limit, seed=seed)
+    raw_samples = read_manifest(manifest_path)
+    if predictions_path is not None:
+        preds = read_predictions(predictions_path)
+        scored = select_active_queue(
+            raw_samples,
+            preds,
+            already_annotated=set(store.answers()),
+            max_per_group=max_per_group or 3,
+            max_confidence=max_confidence,
+            limit=limit,
+        )
+        all_samples: list[Sample] = [item.sample for item in scored]
+    else:
+        all_samples = select_stratified(raw_samples, limit=limit, seed=seed)
     base_dir = manifest_path.parent
 
     class Handler(BaseHTTPRequestHandler):
