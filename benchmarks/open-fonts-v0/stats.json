@@ -1,25 +1,34 @@
 {
-  "total_samples": 540,
-  "total_groups": 9,
+  "total_samples": 840,
+  "total_groups": 14,
   "by_style": {
+    "cursive": 60,
+    "fangsong": 60,
     "gothic/square": 240,
     "ming/modern": 240,
+    "regular/typeface": 120,
+    "running": 60,
     "seal/small": 60
   },
   "by_split": {
     "test": 120,
-    "train": 300,
-    "val": 120
+    "train": 540,
+    "val": 180
   },
   "by_group": {
     "font:droid-sans-fallback": 60,
     "font:genzui-sans": 60,
     "font:ipamj-mincho": 60,
     "font:jigmo": 60,
+    "font:klee-one": 60,
+    "font:liu-jian-mao-cao": 60,
+    "font:lxgw-wenkai-tc": 60,
     "font:noto-sans-cjk": 60,
     "font:noto-serif-cjk": 60,
     "font:plangothic": 60,
     "font:sealie": 60,
-    "font:shippori-mincho": 60
+    "font:shippori-mincho": 60,
+    "font:zhi-mang-xing": 60,
+    "font:zhuque-fangsong": 60
   }
 }

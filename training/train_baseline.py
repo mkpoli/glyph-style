@@ -150,10 +150,10 @@ def _batches(rows, images, classes, tax, *, size, rng, train, allow_thicken, max
         yield np.stack(arrays), np.stack(targets)
 
 
-def _predict_labels(model, rows, images, classes, tax, device, *, batch_size=128) -> list[str]:
+def _predict_logits(model, rows, images, classes, tax, device, *, batch_size=128) -> np.ndarray:
     import torch
 
-    guesses: list[str] = []
+    chunks = []
     model.eval()
     autocast_device = "cuda" if device == "cuda" else "cpu"
     with torch.no_grad(), torch.autocast(autocast_device, enabled=device == "cuda", dtype=torch.bfloat16):
@@ -168,9 +168,30 @@ def _predict_labels(model, rows, images, classes, tax, device, *, batch_size=128
             allow_thicken=False,
             max_angle=0.0,
         ):
-            logits = model(torch.as_tensor(x, device=device)).float()
-            guesses.extend(classes[i] for i in logits.argmax(1).tolist())
-    return guesses
+            chunks.append(model(torch.as_tensor(x, device=device)).float().cpu().numpy())
+    return np.concatenate(chunks, axis=0) if chunks else np.zeros((0, len(classes)), dtype=np.float32)
+
+
+def _predict_labels(model, rows, images, classes, tax, device, *, batch_size=128) -> list[str]:
+    logits = _predict_logits(model, rows, images, classes, tax, device, batch_size=batch_size)
+    return [classes[int(i)] for i in logits.argmax(axis=1)]
+
+
+def fit_temperature(logits: np.ndarray, truth_indices: np.ndarray) -> float:
+    """Fit a scalar temperature T on validation logits by minimizing cross-entropy NLL."""
+    from scipy.optimize import minimize_scalar
+
+    if len(logits) == 0:
+        return 1.0
+
+    def nll(temp: float) -> float:
+        scaled = logits / temp
+        scaled = scaled - scaled.max(axis=1, keepdims=True)
+        log_probs = scaled - np.log(np.exp(scaled).sum(axis=1, keepdims=True))
+        return float(-log_probs[np.arange(len(truth_indices)), truth_indices].mean())
+
+    res = minimize_scalar(nll, bounds=(0.5, 5.0), method="bounded")
+    return round(float(res.x), 4) if res.success else 1.0
 
 
 def evaluate_calli_tongji(
@@ -205,7 +226,7 @@ def main() -> None:
     parser.add_argument("manifest", type=Path, help="Open-licence training/benchmark manifest.jsonl")
     parser.add_argument("--out", type=Path, default=Path("artifacts/baseline"))
     parser.add_argument("--level", choices=["coarse", "fine"], default="coarse")
-    parser.add_argument("--mode", choices=["binarise", "grayscale"], default="binarise")
+    parser.add_argument("--mode", choices=["binarise", "grayscale", "dual"], default="binarise")
     parser.add_argument("--backbone", default=DEFAULT_BACKBONE)
     parser.add_argument("--no-pretrained", action="store_true", help="Train backbone from scratch")
     parser.add_argument("--thicken", action="store_true", help="Enable stroke-thickening augmentation")
@@ -271,7 +292,7 @@ def main() -> None:
 
     args.out.mkdir(parents=True, exist_ok=True)
     best_f1, started, history = -1.0, time.time(), []
-    allow_thicken = bool(args.thicken and args.mode == "binarise")
+    allow_thicken = bool(args.thicken and args.mode in ("binarise", "dual"))
 
     for epoch in range(args.epochs):
         model.train()
@@ -326,6 +347,12 @@ def main() -> None:
 
     state = torch.load(args.out / "best.pt", map_location=device, weights_only=True)
     model.load_state_dict(state["model"])
+    val_logits = _predict_logits(model, by["val"], images, classes, tax, device)
+    val_truth_idx = np.array([classes.index(r["label"]) for r in by["val"]], dtype=int)
+    temperature = fit_temperature(val_logits, val_truth_idx)
+    state["temperature"] = temperature
+    torch.save(state, args.out / "best.pt")
+
     test_scores = None
     if by["test"]:
         test_guess = _predict_labels(model, by["test"], images, classes, tax, device)
@@ -345,6 +372,7 @@ def main() -> None:
             "allow_thicken": allow_thicken,
             "max_angle": args.max_angle,
             "soft_adjacent_targets": True,
+            "temperature": temperature,
             "level": args.level,
             "epochs": args.epochs,
             "seed": args.seed,

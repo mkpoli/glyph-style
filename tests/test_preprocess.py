@@ -24,8 +24,14 @@ def test_prepare_binarise_and_grayscale_shapes():
     img = _synthetic_glyph()
     out_bin = prepare(img, size=SIZE, mode="binarise")
     out_gray = prepare(img, size=64, mode="grayscale")
+    out_dual = prepare(img, size=SIZE, mode="dual")
     assert out_bin.size == (SIZE, SIZE)
     assert out_gray.size == (64, 64)
+    assert out_dual.size == (SIZE, SIZE)
+    assert out_dual.mode == "RGB"
     t = tensor(out_bin)
+    t_dual = tensor(out_dual)
     assert t.shape == (3, SIZE, SIZE)
+    assert t_dual.shape == (3, SIZE, SIZE)
     assert t.dtype == np.float32
+    assert t_dual.dtype == np.float32

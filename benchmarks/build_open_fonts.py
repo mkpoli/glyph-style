@@ -122,6 +122,49 @@ def discover_fonts(atlas_root: Path, han2ids_root: Path) -> list[FontSpec]:
             "train",
             is_seal_block=True,
         ),
+        # regular/typeface (SIL OFL Kai / textbook regular families)
+        FontSpec(
+            "font:lxgw-wenkai-tc",
+            Path("cache/fonts/LXGWWenKaiTC-Regular.ttf").resolve(),
+            "regular/typeface",
+            "SIL OFL 1.1",
+            "LXGW WenKai TC",
+            "train",
+        ),
+        FontSpec(
+            "font:klee-one",
+            Path("cache/fonts/KleeOne-Regular.ttf").resolve(),
+            "regular/typeface",
+            "SIL OFL 1.1",
+            "Klee One (Fontworks)",
+            "val",
+        ),
+        # fangsong (modern digital Fangsong, SIL OFL)
+        FontSpec(
+            "font:zhuque-fangsong",
+            Path("cache/fonts/ZhuqueFangsong-Regular.ttf").resolve(),
+            "fangsong",
+            "SIL OFL 1.1",
+            "Zhuque Fangsong (TrionesType)",
+            "train",
+        ),
+        # running & cursive (SIL OFL calligraphic fonts complementing historical manuscripts)
+        FontSpec(
+            "font:zhi-mang-xing",
+            Path("cache/fonts/ZhiMangXing-Regular.ttf").resolve(),
+            "running",
+            "SIL OFL 1.1",
+            "Zhi Mang Xing (Google Fonts)",
+            "train",
+        ),
+        FontSpec(
+            "font:liu-jian-mao-cao",
+            Path("cache/fonts/LiuJianMaoCao-Regular.ttf").resolve(),
+            "cursive",
+            "SIL OFL 1.1",
+            "Liu Jian Mao Cao (Google Fonts)",
+            "train",
+        ),
     ]
     return [spec for spec in candidates if spec.path.is_file()]
 

@@ -38,6 +38,7 @@ class StyleClassifier:
         self.alt_threshold = alt_threshold
         self.mean = MEAN
         self.std = STD
+        self.temperature = 1.0
         self._taxonomy = default_taxonomy()
         suffix = self.model_path.suffix.lower()
         if suffix == ".onnx":
@@ -59,6 +60,7 @@ class StyleClassifier:
         self.prepare_mode = str(meta.get("prepare_mode", self.prepare_mode))
         self.mean = float(meta.get("mean", MEAN))
         self.std = float(meta.get("std", STD))
+        self.temperature = max(1e-3, float(meta.get("temperature", 1.0)))
         self.backend = "onnx"
 
         available = ort.get_available_providers()
@@ -83,6 +85,7 @@ class StyleClassifier:
         self.prepare_mode = str(state.get("prepare_mode", self.prepare_mode))
         self.mean = float(state.get("mean", MEAN))
         self.std = float(state.get("std", STD))
+        self.temperature = max(1e-3, float(state.get("temperature", 1.0)))
         self.backend = "torch"
         self._model = timm.create_model(
             state["checkpoint"],
@@ -114,7 +117,7 @@ class StyleClassifier:
                 x = torch.as_tensor(batch, device=self._device)
                 logits = self._model(x).float().cpu().numpy()
 
-        probs = _softmax(logits)
+        probs = _softmax(logits / self.temperature)
         results: list[Prediction] = []
         for (sample_id, image_ref, _), row in zip(items, probs, strict=True):
             order = np.argsort(row)[::-1]

@@ -46,6 +46,7 @@ def main() -> None:
         "prepare_mode": state.get("prepare_mode", "binarise"),
         "mean": float(state.get("mean", MEAN)),
         "std": float(state.get("std", STD)),
+        "temperature": float(state.get("temperature", 1.0)),
         "level": state.get("level", "coarse"),
         "manifest_sha256": state.get("manifest_sha256", ""),
         "licence": args.licence,
