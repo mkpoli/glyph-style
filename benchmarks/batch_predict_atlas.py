@@ -35,6 +35,28 @@ def _rank(key: str) -> str:
     return hashlib.sha1(key.encode()).hexdigest()
 
 
+def _is_han_unicode(value: str | None) -> bool:
+    """Return True if a `U+XXXX` or single-character string is a CJK Unified Ideograph (excludes Kana)."""
+    if not value:
+        return False
+    s = value.strip()
+    try:
+        if s.upper().startswith("U+"):
+            cp = int(s[2:], 16)
+        elif len(s) == 1:
+            cp = ord(s)
+        else:
+            return False
+    except ValueError:
+        return False
+    return (
+        0x3400 <= cp <= 0x4DBF
+        or 0x4E00 <= cp <= 0x9FFF
+        or 0xF900 <= cp <= 0xFAFF
+        or 0x20000 <= cp <= 0x3FFFF
+    )
+
+
 def _file_sha256(path: Path) -> str:
     h = hashlib.sha256()
     with path.open("rb") as f:
@@ -327,16 +349,22 @@ def main() -> None:
                 page_info[pid] = (doc_key, url)
 
         u_schema = set(pq.read_schema(units_path).names)
-        u_cols = ["id", "document_id", "page_id", "box", "script"] + (["style"] if "style" in u_schema else [])
+        u_cols = ["id", "document_id", "page_id", "box", "script"]
+        if "style" in u_schema:
+            u_cols.append("style")
+        if "unicode" in u_schema:
+            u_cols.append("unicode")
         units_tbl = pq.read_table(units_path, columns=u_cols)
         u_styles = units_tbl["style"].to_pylist() if "style" in u_schema else [None] * units_tbl.num_rows
-        for uid, did, pid, box, script, ust in zip(
+        u_codes = units_tbl["unicode"].to_pylist() if "unicode" in u_schema else [None] * units_tbl.num_rows
+        for uid, did, pid, box, script, ust, ucode in zip(
             units_tbl["id"].to_pylist(),
             units_tbl["document_id"].to_pylist(),
             units_tbl["page_id"].to_pylist(),
             units_tbl["box"].to_pylist(),
             units_tbl["script"].to_pylist(),
             u_styles,
+            u_codes,
             strict=True,
         ):
             if pid in page_info:
@@ -349,6 +377,9 @@ def main() -> None:
                 own_styled_docs.add(doc_id)
                 continue
             if not url or script != "han" or not box:
+                continue
+            # Exclude Kana and non-Han symbols even if upstream tagged them `script == "han"`
+            if ucode is not None and not _is_han_unicode(ucode):
                 continue
             if doc_id in confirmed or doc_id in blocked_docs:
                 continue
