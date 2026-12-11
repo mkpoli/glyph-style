@@ -1,4 +1,4 @@
-"""Active-learning queue selection: prioritise low-confidence and crucial crops, capped per group."""
+"""Active-learning queue selection and high-confidence non-adjacent label auditing."""
 from __future__ import annotations
 
 import hashlib
@@ -27,7 +27,6 @@ def _prediction_uncertainty(pred: Prediction) -> tuple[float, float, float]:
     top1 = float(probs[0])
     top2 = float(probs[1]) if len(probs) > 1 else 0.0
     margin = max(0.0, top1 - top2)
-    # Small margin (p1 - p2 near 0) and low top1 both raise priority.
     uncertainty = round(1.0 - 0.65 * margin - 0.35 * top1, 6)
     return (uncertainty, round(margin, 4), round(top1, 4))
 
@@ -43,15 +42,7 @@ def select_active_queue(
     limit: int = 0,
     taxonomy: StyleTaxonomy | None = None,
 ) -> list[ScoredSample]:
-    """Select the most informative unannotated crops for human review.
-
-    - Skips IDs in `already_annotated`.
-    - Ranks crops by disagreement with existing non-unassessed label, then by uncertainty
-      (smallest margin `p1 - p2` and lowest top-1 confidence).
-    - Drops high-confidence agreeing crops above `max_confidence` when set.
-    - Caps each `group_id` (document/dictionary) to `max_per_group` crops so uniform books
-      never flood the annotation queue.
-    """
+    """Select the most informative unannotated crops for human review."""
     tax = taxonomy or default_taxonomy()
     done = already_annotated or set()
     pred_by_id = {p.id: p for p in predictions}
@@ -107,3 +98,45 @@ def select_active_queue(
         if limit > 0 and len(selected) >= limit:
             break
     return selected
+
+
+def select_label_audit_queue(
+    samples: list[Sample],
+    predictions: list[Prediction],
+    *,
+    min_confidence: float = 0.90,
+    taxonomy: StyleTaxonomy | None = None,
+) -> list[ScoredSample]:
+    """Flag likely ground-truth label errors: high-confidence non-adjacent model disagreements."""
+    tax = taxonomy or default_taxonomy()
+    pred_by_id = {p.id: p for p in predictions}
+    flagged: list[ScoredSample] = []
+
+    for sample in samples:
+        if not sample.style or sample.style in tax.auxiliary_ids or not tax.is_valid(sample.style):
+            continue
+        pred = pred_by_id.get(sample.id)
+        if pred is None or not tax.is_valid(pred.style):
+            continue
+        t_coarse = tax.to_coarse(sample.style)
+        p_coarse = tax.to_coarse(pred.style)
+        if p_coarse == t_coarse or tax.are_adjacent(t_coarse, p_coarse):
+            continue
+        if sample.style_alt and tax.to_coarse(sample.style_alt) == p_coarse:
+            continue
+        uncertainty, margin, top1 = _prediction_uncertainty(pred)
+        if top1 < min_confidence:
+            continue
+        flagged.append(
+            ScoredSample(
+                sample=sample,
+                uncertainty=uncertainty,
+                margin=margin,
+                top_prob=top1,
+                disagrees=True,
+                reason=f"audit-far({t_coarse}->{p_coarse},p={top1:.2f})",
+            )
+        )
+
+    flagged.sort(key=lambda item: -item.top_prob)
+    return flagged

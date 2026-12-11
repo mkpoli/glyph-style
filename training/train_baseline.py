@@ -1,9 +1,10 @@
-"""Train a baseline style classifier on an open manifest JSONL with leak-free group splits.
+"""Train a baseline style classifier with leak-free group splits and adjacent-only soft targets.
 
-Ported and generalised from `glyph-atlas/models/style/train.py`.
-Training data for released weights must come from open-licence manifests only.
-Calli-Tongji (CC BY-NC 4.0) is supported strictly as an optional external test benchmark
-via `--eval-calli-tongji` for comparison against the original 5-way baseline.
+Supports:
+- Soft `0.7 / 0.3` targets when an adjacent `style_alt` is present.
+- Adjacent-only label smoothing (`0.05` for `human-crop` / `unit-verified` / `synthetic-font`,
+  `0.20` for `document-confirmed`) derived from `styles.yaml`'s `adjacency` graph.
+- Read-only external Calli-Tongji evaluation (`--eval-calli-tongji`, never trained on).
 """
 from __future__ import annotations
 
@@ -22,9 +23,9 @@ import numpy as np
 from PIL import Image, ImageFilter
 
 from glyph_style.metrics import classification_scores
-from glyph_style.preprocess import MEAN, SIZE, STD, prepare, tensor
+from glyph_style.preprocess import MEAN, STD, prepare, tensor
 from glyph_style.schema import Sample, read_manifest
-from glyph_style.taxonomy import default_taxonomy
+from glyph_style.taxonomy import StyleTaxonomy, default_taxonomy
 
 DEFAULT_BACKBONE = "convnext_tiny.fb_in22k_ft_in1k"
 
@@ -60,6 +61,33 @@ def assign_group_splits(samples: list[Sample], *, level: str = "coarse") -> dict
         for gid in gids:
             assigned.setdefault(gid, "train")
     return assigned
+
+
+def soft_target(
+    label: str,
+    alt_label: str,
+    label_source: str,
+    classes: list[str],
+    tax: StyleTaxonomy,
+) -> np.ndarray:
+    """Build a soft probability target vector using `style_alt` (0.7/0.3) and adjacent-only smoothing."""
+    vec = np.zeros(len(classes), dtype=np.float32)
+    idx = classes.index(label)
+    if alt_label and alt_label in classes and alt_label != label:
+        vec[idx] = 0.7
+        vec[classes.index(alt_label)] = 0.3
+        return vec
+
+    eps = 0.20 if label_source == "document-confirmed" else 0.05
+    neighbors = [c for c in classes if c != label and tax.are_adjacent(label, c)]
+    if neighbors and eps > 0:
+        vec[idx] = 1.0 - eps
+        share = eps / len(neighbors)
+        for nb in neighbors:
+            vec[classes.index(nb)] = share
+    else:
+        vec[idx] = 1.0
+    return vec
 
 
 def thicken(image: Image.Image, rng: random.Random) -> Image.Image:
@@ -99,7 +127,7 @@ def augment(
     )
 
 
-def _batches(rows, images, classes, *, size, rng, train, allow_thicken, max_angle):
+def _batches(rows, images, classes, tax, *, size, rng, train, allow_thicken, max_angle):
     order = rows[:]
     if train:
         counts = Counter(row["label"] for row in rows)
@@ -115,10 +143,14 @@ def _batches(rows, images, classes, *, size, rng, train, allow_thicken, max_angl
             )
             for r in chunk
         ]
-        yield np.stack(arrays), np.array([classes.index(r["label"]) for r in chunk])
+        targets = [
+            soft_target(r["label"], r.get("alt", ""), r.get("label_source", ""), classes, tax)
+            for r in chunk
+        ]
+        yield np.stack(arrays), np.stack(targets)
 
 
-def _predict_labels(model, rows, images, classes, device, *, batch_size=128) -> list[str]:
+def _predict_labels(model, rows, images, classes, tax, device, *, batch_size=128) -> list[str]:
     import torch
 
     guesses: list[str] = []
@@ -129,6 +161,7 @@ def _predict_labels(model, rows, images, classes, device, *, batch_size=128) -> 
             rows,
             images,
             classes,
+            tax,
             size=batch_size,
             rng=random.Random(0),
             train=False,
@@ -161,7 +194,7 @@ def evaluate_calli_tongji(
             rows.append({"id": number, "label": style})
             images[number] = prepare(Image.open(io.BytesIO(z.read(member))), size=size, mode=mode)
     truth = [r["label"] for r in rows]
-    guess = _predict_labels(model, rows, images, classes, device)
+    guess = _predict_labels(model, rows, images, classes, tax, device)
     return classification_scores(truth, guess, sorted(set(truth) | set(guess)))
 
 
@@ -172,14 +205,14 @@ def main() -> None:
     parser.add_argument("manifest", type=Path, help="Open-licence training/benchmark manifest.jsonl")
     parser.add_argument("--out", type=Path, default=Path("artifacts/baseline"))
     parser.add_argument("--level", choices=["coarse", "fine"], default="coarse")
-    parser.add_argument("--mode", choices=["binarise", "grayscale"], default="grayscale")
+    parser.add_argument("--mode", choices=["binarise", "grayscale"], default="binarise")
     parser.add_argument("--backbone", default=DEFAULT_BACKBONE)
     parser.add_argument("--no-pretrained", action="store_true", help="Train backbone from scratch")
     parser.add_argument("--thicken", action="store_true", help="Enable stroke-thickening augmentation")
     parser.add_argument("--max-angle", type=float, default=2.0, help="Max rotation degrees (default 2.0)")
-    parser.add_argument("--size", type=int, default=SIZE)
+    parser.add_argument("--size", type=int, default=224)
     parser.add_argument("--epochs", type=int, default=20)
-    parser.add_argument("--batch", type=int, default=64)
+    parser.add_argument("--batch", type=int, default=32)
     parser.add_argument("--lr", type=float, default=3e-4)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument(
@@ -189,6 +222,7 @@ def main() -> None:
 
     import timm
     import torch
+    import torch.nn.functional as F
 
     tax = default_taxonomy()
     manifest_sha = hashlib.sha256(args.manifest.read_bytes()).hexdigest()
@@ -199,6 +233,11 @@ def main() -> None:
     images: dict[str, Image.Image] = {}
     for s in samples:
         label = tax.to_coarse(s.style) if args.level == "coarse" else s.style
+        alt = (
+            (tax.to_coarse(s.style_alt) if args.level == "coarse" else s.style_alt)
+            if s.style_alt
+            else ""
+        )
         img_path = (args.manifest.parent / s.image).resolve()
         with Image.open(img_path) as img:
             images[s.id] = prepare(img, size=args.size, mode=args.mode)
@@ -206,6 +245,8 @@ def main() -> None:
             {
                 "id": s.id,
                 "label": label,
+                "alt": alt,
+                "label_source": s.label_source,
                 "group_id": s.group_id,
                 "split": s.split or splits[s.group_id],
             }
@@ -227,7 +268,6 @@ def main() -> None:
     schedule = torch.optim.lr_scheduler.OneCycleLR(
         optimizer, max_lr=args.lr, total_steps=steps, pct_start=0.1
     )
-    loss_fn = torch.nn.CrossEntropyLoss(label_smoothing=0.1)
 
     args.out.mkdir(parents=True, exist_ok=True)
     best_f1, started, history = -1.0, time.time(), []
@@ -236,10 +276,11 @@ def main() -> None:
     for epoch in range(args.epochs):
         model.train()
         losses = []
-        for x, y in _batches(
+        for x, y_soft in _batches(
             by["train"],
             images,
             classes,
+            tax,
             size=args.batch,
             rng=rng,
             train=True,
@@ -247,13 +288,14 @@ def main() -> None:
             max_angle=args.max_angle,
         ):
             with torch.autocast("cuda", enabled=device == "cuda", dtype=torch.bfloat16):
-                loss = loss_fn(model(torch.as_tensor(x, device=device)), torch.as_tensor(y, device=device))
+                logits = model(torch.as_tensor(x, device=device))
+                loss = F.cross_entropy(logits, torch.as_tensor(y_soft, device=device))
             optimizer.zero_grad()
             loss.backward()
             optimizer.step()
             schedule.step()
             losses.append(loss.item())
-        val_guess = _predict_labels(model, by["val"], images, classes, device)
+        val_guess = _predict_labels(model, by["val"], images, classes, tax, device)
         val_scores = classification_scores([r["label"] for r in by["val"]], val_guess, classes)
         history.append(
             {
@@ -286,7 +328,7 @@ def main() -> None:
     model.load_state_dict(state["model"])
     test_scores = None
     if by["test"]:
-        test_guess = _predict_labels(model, by["test"], images, classes, device)
+        test_guess = _predict_labels(model, by["test"], images, classes, tax, device)
         test_scores = classification_scores([r["label"] for r in by["test"]], test_guess, classes)
 
     report = {
@@ -302,6 +344,7 @@ def main() -> None:
             "prepare_mode": args.mode,
             "allow_thicken": allow_thicken,
             "max_angle": args.max_angle,
+            "soft_adjacent_targets": True,
             "level": args.level,
             "epochs": args.epochs,
             "seed": args.seed,

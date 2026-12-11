@@ -135,6 +135,10 @@ def create_server(
                 record = dict(payload["record"])
                 record["id"] = str(payload["id"])
                 record["style"] = str(payload["style"])
+                if payload.get("style_alt"):
+                    record["style_alt"] = str(payload["style_alt"])
+                else:
+                    record.pop("style_alt", None)
                 record["label_source"] = "human-crop"
                 if payload.get("annotator"):
                     record["annotator"] = str(payload["annotator"])

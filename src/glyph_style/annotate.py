@@ -269,6 +269,14 @@ button { cursor: pointer; touch-action: manipulation; }
   border-color: var(--accent);
   background: var(--accent-light);
 }
+.choice.alt {
+  border-color: var(--good);
+  border-style: dashed;
+}
+.choice:disabled {
+  opacity: .32;
+  cursor: not-allowed;
+}
 .choice.initial {
   border-style: dashed;
   border-color: var(--accent);
@@ -477,7 +485,7 @@ dialog::backdrop { background: rgb(0 0 0 / 45%); backdrop-filter: blur(2px); }
 SCRIPT = r"""
 const DATA = JSON.parse(document.querySelector('#quiz-data').textContent);
 const KEY = 'glyph-style-quiz:' + DATA.digest;
-const state = { index: 0, answers: {}, annotator: DATA.annotator || '', atlasUrl: DATA.atlasUrl || '' };
+const state = { index: 0, answers: {}, alts: {}, pendingAlt: '', annotator: DATA.annotator || '', atlasUrl: DATA.atlasUrl || '' };
 
 function loadState() {
   if (DATA.autoSave) {
@@ -500,7 +508,7 @@ function saveState() {
   try { localStorage.setItem(KEY, JSON.stringify(state)); } catch {}
 }
 
-async function persistAnswer(sample, styleId) {
+async function persistAnswer(sample, styleId, styleAlt) {
   if (!DATA.autoSave) return;
   const badge = document.querySelector('#save-badge');
   badge.textContent = '儲存中…';
@@ -509,7 +517,7 @@ async function persistAnswer(sample, styleId) {
     const res = await fetch('/api/answer', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ id: sample.id, style: styleId, annotator: state.annotator, record: sample.record }),
+      body: JSON.stringify({ id: sample.id, style: styleId, style_alt: styleAlt || '', annotator: state.annotator, record: sample.record }),
     });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const body = await res.json();
@@ -570,15 +578,20 @@ function render() {
   done.hidden = true;
   const sample = DATA.samples[state.index];
   const current = state.answers[sample.id] || '';
+  const currentAlt = state.pendingAlt || state.alts[sample.id] || '';
   const currentCoarse = current ? current.split('/')[0] : '';
+  const isWoodblock = (sample.production || '').startsWith('printed/woodblock');
   document.querySelector('#spec-img').src = sample.src;
   document.querySelector('#spec-img').alt = sample.char;
   document.querySelector('#spec-char').textContent = sample.char;
-  document.querySelector('#spec-info').textContent = `${state.index + 1}/${DATA.samples.length} · ${sample.group}`;
+  const altTag = currentAlt ? ` · 副:${DATA.labels[currentAlt] || currentAlt}` : '';
+  document.querySelector('#spec-info').textContent = `${state.index + 1}/${DATA.samples.length} · ${sample.group}${altTag}`;
 
   for (const btn of document.querySelectorAll('.choice')) {
     const val = btn.dataset.style;
+    btn.disabled = isWoodblock && val === 'fangsong';
     btn.classList.toggle('chosen', currentCoarse === val);
+    btn.classList.toggle('alt', currentAlt === val);
     btn.classList.toggle('initial', !DATA.blind && sample.initialCoarse === val);
   }
   for (const btn of document.querySelectorAll('.triage button[data-aux]')) {
@@ -587,13 +600,25 @@ function render() {
   renderSubtypes(sample, current);
 }
 
+function setPendingAlt(styleId) {
+  if (state.index >= DATA.samples.length) return;
+  state.pendingAlt = state.pendingAlt === styleId ? '' : styleId;
+  if (state.pendingAlt) toast(`已設副書體：${DATA.labels[styleId] || styleId}，請按主書體`);
+  render();
+}
+
 function pick(styleId, advance = true) {
   if (state.index >= DATA.samples.length) return;
   const sample = DATA.samples[state.index];
+  const primaryCoarse = styleId.split('/')[0];
+  let alt = state.pendingAlt || state.alts[sample.id] || '';
+  if (alt && !(DATA.adjacency[primaryCoarse] || []).includes(alt)) alt = '';
   state.answers[sample.id] = styleId;
+  if (alt) state.alts[sample.id] = alt; else delete state.alts[sample.id];
+  state.pendingAlt = '';
   if (advance) state.index = Math.min(state.index + 1, DATA.samples.length);
   saveState();
-  persistAnswer(sample, styleId);
+  persistAnswer(sample, styleId, alt);
   render();
 }
 
@@ -618,6 +643,7 @@ function buildJsonl() {
     const style = state.answers[sample.id];
     if (!style) continue;
     const rec = { ...sample.record, style, label_source: 'human-crop' };
+    if (state.alts[sample.id]) rec.style_alt = state.alts[sample.id];
     if (state.annotator) rec.annotator = state.annotator;
     lines.push(JSON.stringify(rec));
   }
@@ -731,10 +757,15 @@ document.addEventListener('keydown', e => {
   if (e.target instanceof Element && e.target.matches('input,textarea,select')) return;
   if (e.metaKey || e.ctrlKey || e.altKey) return;
   const choices = [...document.querySelectorAll('.choice')];
-  if (/^[1-9]$/.test(e.key) && choices[Number(e.key) - 1]) {
-    pick(choices[Number(e.key) - 1].dataset.style, true);
-  } else if (e.key === '0' && choices[9]) {
-    pick(choices[9].dataset.style, true);
+  const digitMatch = /^Digit([0-9])$/.exec(e.code);
+  const digit = digitMatch ? digitMatch[1] : (/^[0-9]$/.test(e.key) ? e.key : null);
+  if (digit !== null) {
+    const idx = digit === '0' ? 9 : Number(digit) - 1;
+    const target = choices[idx];
+    if (target && !target.disabled) {
+      if (e.shiftKey) setPendingAlt(target.dataset.style);
+      else pick(target.dataset.style, true);
+    }
   } else if (e.key === 'Backspace' || e.key === 'ArrowLeft') {
     undo();
   } else if (e.key === ' ' || e.key === 'ArrowRight') {
@@ -837,6 +868,7 @@ def render_annotation_page(
                 "src": src,
                 "char": sample.han or sample.character or "？",
                 "group": sample.group_id or sample.corpus or sample.id,
+                "production": sample.production,
                 "initialCoarse": initial_coarse,
                 "record": rec,
             }
@@ -851,6 +883,7 @@ def render_annotation_page(
         "initialAnswers": initial_answers or {},
         "samples": payload_samples,
         "subtypes": subtypes_map,
+        "adjacency": {k: sorted(v) for k, v in tax.adjacency.items()},
         "labels": labels_map,
         "atlasMap": {e.id: tax.to_glyph_atlas(e.id) for e in coarse_entries},
     }

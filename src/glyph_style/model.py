@@ -9,6 +9,10 @@ from PIL import Image
 
 from .preprocess import MEAN, SIZE, STD, prepare, tensor
 from .schema import Prediction
+from .taxonomy import default_taxonomy
+
+#: Minimum second-choice probability for emitting an adjacent `style_alt`.
+ALT_PROB_THRESHOLD = 0.25
 
 
 def _softmax(logits: np.ndarray) -> np.ndarray:
@@ -18,7 +22,7 @@ def _softmax(logits: np.ndarray) -> np.ndarray:
 
 
 class StyleClassifier:
-    """Predict style probabilities for single-character crops."""
+    """Predict style probabilities (and adjacent `style_alt`) for single-character crops."""
 
     def __init__(
         self,
@@ -27,11 +31,14 @@ class StyleClassifier:
         device: str = "auto",
         size: int | None = None,
         prepare_mode: str = "binarise",
+        alt_threshold: float = ALT_PROB_THRESHOLD,
     ) -> None:
         self.model_path = Path(model_path)
         self.prepare_mode = prepare_mode
+        self.alt_threshold = alt_threshold
         self.mean = MEAN
         self.std = STD
+        self._taxonomy = default_taxonomy()
         suffix = self.model_path.suffix.lower()
         if suffix == ".onnx":
             self._init_onnx(device=device, size=size)
@@ -110,12 +117,25 @@ class StyleClassifier:
         probs = _softmax(logits)
         results: list[Prediction] = []
         for (sample_id, image_ref, _), row in zip(items, probs, strict=True):
-            best = int(row.argmax())
+            order = np.argsort(row)[::-1]
+            top1_label = self.classes[int(order[0])]
+            style_alt = ""
+            if len(order) > 1:
+                top2_idx = int(order[1])
+                top2_label = self.classes[top2_idx]
+                if (
+                    float(row[top2_idx]) >= self.alt_threshold
+                    and self._taxonomy.is_valid(top1_label)
+                    and self._taxonomy.is_valid(top2_label)
+                    and self._taxonomy.are_adjacent(top1_label, top2_label)
+                ):
+                    style_alt = top2_label
             results.append(
                 Prediction(
                     id=sample_id,
                     image=image_ref,
-                    style=self.classes[best],
+                    style=top1_label,
+                    style_alt=style_alt,
                     probabilities={
                         name: round(float(score), 4)
                         for name, score in zip(self.classes, row, strict=True)

@@ -46,7 +46,13 @@ def test_validate_manifest_checks_rendition_and_images(tmp_path: Path):
     bad = tmp_path / "bad.jsonl"
     write_manifest(
         bad,
-        [Sample(id="x1", image="a1.png", style="oracle", group_id="g1", rendition="bogus")],
+        [
+            Sample(id="x1", image="a1.png", style="oracle", group_id="g1", rendition="bogus"),
+            Sample(id="x2", image="a1.png", style="fangsong", group_id="g2", production="printed/woodblock"),
+            Sample(id="x3", image="a1.png", style="seal", style_alt="cursive", group_id="g3"),
+        ],
     )
     errors = validate_manifest(bad)
     assert any("invalid rendition" in err for err in errors)
+    assert any("not allowed with production" in err for err in errors)
+    assert any("not adjacent" in err for err in errors)

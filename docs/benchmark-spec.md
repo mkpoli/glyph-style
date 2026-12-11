@@ -46,7 +46,9 @@ Each benchmark or training split is stored as UTF-8 JSON Lines, one record per c
 - `character`: Source character or codepoint (may be in Unicode 18 Small Seal block `U+3D000–U+3FC3F`).
 - `han`: Modern Han equivalent so the same character can be compared across styles.
 - `source_url`, `region_box`, `sha256`, `attribution`, `licence`: Reproducibility and attribution fields.
-- `production`, `period`, `region`, `rendition` (`photo`, `scan`, `rubbing`, `hand-traced`, `font`), `annotator`, `label_source` (`human-crop`, `document-confirmed`, `unit-verified`, `synthetic-font`).
+- `style_alt`: Optional adjacent secondary style for genuinely transitional crops (e.g. `行楷` = `running` + `regular`, `行草` = `running` + `cursive`, transitional woodblock = `ming` + `regular`). Must be adjacent to `style` in `styles.yaml`.
+- `source_style`: Work-level style label from an upstream collection (e.g. document confirmation, Calli-Tongji, 以觀書法), kept distinct from crop-level truth.
+- `production`, `period`, `region`, `rendition` (`photo`, `scan`, `rubbing`, `hand-traced`, `font`), `annotator`, `label_source` (`human-crop`, `document-confirmed`, `unit-verified`, `synthetic-font`, `unassessed`).
 
 ## Split discipline and anti-confounding rules
 

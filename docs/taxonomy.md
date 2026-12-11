@@ -1,6 +1,6 @@
 # Style Taxonomy
 
-`src/glyph_style/data/styles.yaml` (version 2) defines a two-level hierarchy of CJK script and typeface styles (書體):
+`src/glyph_style/data/styles.yaml` (version 3) defines a two-level hierarchy of CJK script and typeface styles (書體), plus an `adjacency` graph for transitional forms (`style_alt`):
 
 - **Coarse styles (10 classes)**: `oracle`, `bronze`, `seal`, `clerical`, `regular`, `running`, `cursive`, `fangsong`, `ming`, `gothic`.
 - **Fine subtypes (`<coarse>/<fine>`)**: Optional second-level distinctions for typographic and paleographic research. Every fine label collapses deterministically to its coarse parent (`ming/old` -> `ming`).
@@ -11,8 +11,8 @@
 
 | Label | Chinese / Japanese | Visual traits | Typical sources |
 | --- | --- | --- | --- |
-| `regular/woodblock` | 刻本楷書（宋元刻本） | Carved calligraphic regular script; brush ductus preserved, horizontals rarely flattened to hairlines | Song and Yuan dynasty woodblock editions (e.g. Song *Guangyun*, Yuan *Yupian*) |
-| `fangsong` | 仿宋體・宋朝体 | Coarse class between `regular` and `ming`: relatively even thin strokes, slightly tilted horizontals, calligraphic terminals | Republican-era metal type (聚珍仿宋), modern Fangsong typefaces |
+| `regular/woodblock` | 刻本楷書（宋元刻本・寫刻本） | Carved calligraphic regular script; brush ductus preserved | Song–Yuan woodblock editions (*Guangyun*, *Yupian*) and Ming–Qing calligraphic woodblocks (寫刻本 / 軟體字) |
+| `fangsong` | 仿宋體・宋朝体 | Modern movable-type or digital typeface (`printed/type`, `printed/digital` only) between `regular` and `ming`: thin even strokes, slight tilt, calligraphic terminals | Republican-era metal type (聚珍仿宋), modern digital Fangsong fonts (never historical woodblocks) |
 | `ming/old` | 老宋體・木刻宋體 / 整版明朝体 | Emergent horizontal–vertical contrast (匠體字); organic modulation and softer serifs | Late-Ming and Qing woodblock prints (*Kangxi Zidian*, Edo整版 prints) |
 | `ming/modern` | 現代宋體・鉛字明朝體 | High geometric contrast between thin horizontals and thick verticals, crisp triangular *uroko* (鱗) serifs | Lead movable type, phototypesetting, digital Ming/Song fonts |
 | `regular/typeface` | 楷體 / 楷書体・清朝体 | Standardised typographic Kai letterforms | Movable-type, phototypeset, and digital Kai fonts |

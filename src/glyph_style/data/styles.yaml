@@ -1,15 +1,12 @@
 # Hierarchical CJK script and typeface style taxonomy (書體分類體系).
 #
 # Subtypes use `<coarse>/<fine>` paths so annotations and models can be evaluated at
-# both coarse and fine granularity. `glyph_atlas_mapping` maps coarse styles back to
-# `glyph-atlas/data/vocab/style.yaml` (`seal`, `clerical`, `regular`, `running`,
-# `cursive`, `ming`, `gothic`) where an equivalent exists.
-#
-# Production method (handwritten, inscribed, woodblock, movable type, digital),
-# period, region, and rendition (photo, rubbing, hand-traced, font) are orthogonal
-# sample metadata fields rather than style classes.
+# both coarse and fine granularity. `adjacency` defines which coarse styles form real
+# visual continua (used for optional `style_alt`, adjacent-only label smoothing, and
+# adjacent vs. far error reporting). `glyph_atlas_mapping` maps coarse styles back to
+# `glyph-atlas/data/vocab/style.yaml`.
 
-version: 2
+version: 3
 
 coarse:
   - id: oracle
@@ -76,9 +73,9 @@ coarse:
         definition: Calligraphic regular letterforms from manuscripts and stele inscriptions.
       - id: regular/woodblock
         en: Carved regular
-        zh: 刻本楷書（宋元刻本等）
-        ja: 整版楷書（宋元版等）
-        definition: Carved regular letterforms (e.g. Song and Yuan editions in Ou/Yan/Liu styles) before Ming/Song stroke standardisation.
+        zh: 刻本楷書（宋元刻本・寫刻本等）
+        ja: 整版楷書（宋元版・写刻本等）
+        definition: Carved woodblock regular letterforms, including Song–Yuan editions (Ou/Yan/Liu styles) and Ming–Qing calligraphic woodblock editions (寫刻本 / 軟體字).
       - id: regular/typeface
         en: Regular typeface
         zh: 楷體
@@ -89,19 +86,22 @@ coarse:
     en: Running script
     zh: 行書
     ja: 行書
-    definition: Semi-cursive script with fluid stroke connections while preserving recognisable structure.
+    definition: Semi-cursive script with fluid stroke connections (牽絲) or merged strokes while preserving recognisable structure.
 
   - id: cursive
     en: Cursive script
     zh: 草書
     ja: 草書
-    definition: Highly abbreviated and connected script, including kuzushiji and wild cursive.
+    definition: Abbreviated and connected script using cursive component forms (草法), including kuzushiji and wild cursive.
 
   - id: fangsong
     en: Fangsong (imitation Song)
     zh: 仿宋體
     ja: 宋朝体・仿宋体
-    definition: Intermediate style between regular and Ming with relatively even thin strokes, slightly tilted horizontals, and calligraphic terminals.
+    definition: Modern movable-type or digital typeface (from Republican-era 聚珍仿宋 onward) mimicking Song woodblocks, with relatively even thin strokes, slightly tilted horizontals, and calligraphic terminals. Historical woodblock prints belong under `regular/woodblock` or `ming/old`, not `fangsong`.
+    allowed_production:
+      - printed/type
+      - printed/digital
 
   - id: ming
     en: Ming / Song style
@@ -136,6 +136,19 @@ coarse:
         zh: 圓體・丸ゴシック
         ja: 丸ゴシック体
         definition: Sans-serif strokes with rounded terminals.
+
+# Undirected adjacency edges between coarse styles that form real visual continua.
+adjacency:
+  - [oracle, bronze]
+  - [bronze, seal]
+  - [seal, clerical]
+  - [clerical, regular]
+  - [regular, running]
+  - [running, cursive]
+  - [regular, fangsong]
+  - [fangsong, ming]
+  - [regular, ming]
+  - [ming, gothic]
 
 # Auxiliary labels valid for annotation / triage, excluded from core single-glyph training classes.
 auxiliary:

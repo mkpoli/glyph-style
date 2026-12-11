@@ -1,4 +1,4 @@
-from glyph_style.active import select_active_queue
+from glyph_style.active import select_active_queue, select_label_audit_queue
 from glyph_style.schema import Prediction, Sample
 
 
@@ -40,3 +40,16 @@ def test_select_active_queue_caps_multi_volume_corpus():
     ]
     queue = select_active_queue(samples, preds, max_per_group=3, max_per_corpus=2, max_confidence=0.85)
     assert len(queue) == 2
+
+
+def test_select_label_audit_queue_catches_high_conf_non_adjacent():
+    samples = [
+        Sample(id="ok_adj", image="x.png", style="running", group_id="g1"),
+        Sample(id="bad_far", image="x.png", style="seal", group_id="g2"),
+    ]
+    preds = [
+        Prediction(id="ok_adj", style="cursive", probabilities={"cursive": 0.95, "running": 0.05}),
+        Prediction(id="bad_far", style="cursive", probabilities={"cursive": 0.96, "seal": 0.04}),
+    ]
+    flagged = select_label_audit_queue(samples, preds, min_confidence=0.90)
+    assert [f.sample.id for f in flagged] == ["bad_far"]

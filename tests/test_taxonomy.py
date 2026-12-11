@@ -3,7 +3,12 @@ from glyph_style.taxonomy import default_taxonomy
 
 def test_coarse_styles_and_glyph_atlas_mapping():
     tax = default_taxonomy()
-    assert tax.version == 2
+    assert tax.version == 3
+    assert tax.are_adjacent("regular", "running")
+    assert tax.are_adjacent("running", "cursive")
+    assert not tax.are_adjacent("seal", "cursive")
+    assert tax.is_production_allowed("fangsong", "printed/digital")
+    assert not tax.is_production_allowed("fangsong", "printed/woodblock")
     assert tax.coarse_ids == (
         "oracle",
         "bronze",

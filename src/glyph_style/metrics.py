@@ -1,4 +1,4 @@
-"""Evaluation metrics at coarse, fine, per-corpus, and per-group granularity."""
+"""Evaluation metrics at coarse, fine, set, adjacent/far, per-corpus, and per-group granularity."""
 from __future__ import annotations
 
 import math
@@ -78,7 +78,7 @@ def evaluate(
     taxonomy: StyleTaxonomy | None = None,
     split: str | None = None,
 ) -> dict:
-    """Evaluate predictions against ground-truth samples at coarse, fine, corpus, and group levels."""
+    """Evaluate predictions across coarse, fine, set, adjacent/far, corpus, and group levels."""
     tax = taxonomy or default_taxonomy()
     pred_by_id = {p.id: p for p in predictions}
     evaluated_samples: list[Sample] = [
@@ -92,8 +92,15 @@ def evaluate(
     by_corpus: dict[str, list[tuple[str, str]]] = defaultdict(list)
     missing = 0
 
+    strict_total = 0
+    strict_correct = 0
+    set_correct = 0
+    adjacent_errors = 0
+    far_errors = 0
+
     for s in evaluated_samples:
         t_coarse = tax.to_coarse(s.style)
+        alt_coarse = tax.to_coarse(s.style_alt) if s.style_alt else ""
         pred = pred_by_id.get(s.id)
         if pred is None:
             missing += 1
@@ -107,6 +114,20 @@ def evaluate(
         coarse_guess.append(g_coarse)
         by_group[s.group_id].append((t_coarse, g_coarse))
         by_corpus[s.corpus or "unknown"].append((t_coarse, g_coarse))
+
+        if not alt_coarse:
+            strict_total += 1
+            if g_coarse == t_coarse:
+                strict_correct += 1
+
+        accepted = {t_coarse} | ({alt_coarse} if alt_coarse else set())
+        if g_coarse in accepted:
+            set_correct += 1
+        elif g_coarse != MISSING_LABEL and any(tax.are_adjacent(a, g_coarse) for a in accepted):
+            adjacent_errors += 1
+        else:
+            far_errors += 1
+
         if "/" in s.style:
             fine_pairs.append((s.style, g_raw))
 
@@ -148,10 +169,15 @@ def evaluate(
             "accuracy": round(correct / len(pairs), 4),
         }
 
+    n = len(evaluated_samples)
     return {
-        "evaluated": len(evaluated_samples),
+        "evaluated": n,
         "missing_predictions": missing,
         "split": split or "all",
+        "strict_accuracy": round(strict_correct / strict_total, 4) if strict_total else 0.0,
+        "set_accuracy": round(set_correct / n, 4) if n else 0.0,
+        "adjacent_error_rate": round(adjacent_errors / n, 4) if n else 0.0,
+        "far_error_rate": round(far_errors / n, 4) if n else 0.0,
         "group_macro_accuracy": round(float(np.mean(group_accs)), 4) if group_accs else 0.0,
         "coarse": coarse_report,
         "fine": fine_report,

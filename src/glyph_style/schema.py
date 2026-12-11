@@ -17,6 +17,8 @@ class Sample:
     image: str
     style: str
     group_id: str
+    style_alt: str = ""
+    source_style: str = ""
     character: str = ""
     han: str = ""
     document_id: str = ""
@@ -45,6 +47,8 @@ class Sample:
             image=str(row["image"]),
             style=str(row["style"]),
             group_id=str(row.get("group_id") or row.get("document_id") or row["id"]),
+            style_alt=str(row.get("style_alt", "")),
+            source_style=str(row.get("source_style", "")),
             character=str(row.get("character", "")),
             han=str(row.get("han", "")),
             document_id=str(row.get("document_id", "")),
@@ -69,6 +73,7 @@ class Sample:
 class Prediction:
     id: str
     style: str
+    style_alt: str = ""
     probabilities: dict[str, float] = field(default_factory=dict)
     image: str = ""
     model: str = ""
@@ -81,6 +86,7 @@ class Prediction:
         return cls(
             id=str(row["id"]),
             style=str(row["style"]),
+            style_alt=str(row.get("style_alt", "")),
             probabilities={str(k): float(v) for k, v in row.get("probabilities", row.get("p", {})).items()},
             image=str(row.get("image", "")),
             model=str(row.get("model", "")),
@@ -135,8 +141,28 @@ def validate_manifest(
         if sample.id in seen_ids:
             errors.append(f"line {idx}: duplicate sample id {sample.id!r}")
         seen_ids.add(sample.id)
-        if not tax.is_valid(sample.style, allow_auxiliary=allow_auxiliary):
+        style_valid = tax.is_valid(sample.style, allow_auxiliary=allow_auxiliary)
+        if not style_valid:
             errors.append(f"line {idx} ({sample.id}): unknown style {sample.style!r}")
+        elif not tax.is_production_allowed(sample.style, sample.production):
+            errors.append(
+                f"line {idx} ({sample.id}): style {sample.style!r} is not allowed with "
+                f"production {sample.production!r}"
+            )
+        if sample.style_alt:
+            if not tax.is_valid(sample.style_alt):
+                errors.append(f"line {idx} ({sample.id}): unknown style_alt {sample.style_alt!r}")
+            elif style_valid and sample.style not in tax.auxiliary_ids:
+                if not tax.are_adjacent(sample.style, sample.style_alt):
+                    errors.append(
+                        f"line {idx} ({sample.id}): style_alt {sample.style_alt!r} is not adjacent "
+                        f"to {sample.style!r}"
+                    )
+                if not tax.is_production_allowed(sample.style_alt, sample.production):
+                    errors.append(
+                        f"line {idx} ({sample.id}): style_alt {sample.style_alt!r} is not allowed "
+                        f"with production {sample.production!r}"
+                    )
         if sample.split and sample.split not in VALID_SPLITS:
             errors.append(f"line {idx} ({sample.id}): invalid split {sample.split!r}")
         if sample.rendition and sample.rendition not in VALID_RENDITIONS:
