@@ -16,20 +16,51 @@ import hashlib
 import html
 import io
 import json
+import sqlite3
 from collections import Counter, defaultdict
 from datetime import date
 from pathlib import Path
 
+import numpy as np
 import pyarrow.parquet as pq
 import yaml
 from PIL import Image
 
 from glyph_style.model import StyleClassifier
+from glyph_style.preprocess import otsu
 from glyph_style.taxonomy import default_taxonomy
 
 
 def _rank(key: str) -> str:
     return hashlib.sha1(key.encode()).hexdigest()
+
+
+def _file_sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _is_clean_crop(im: Image.Image) -> bool:
+    """Reject tiny, washed-out, all-ink, or heavy-speckle bad-scan crops."""
+    if min(im.size) < 20:
+        return False
+    probe = im.convert("L")
+    probe.thumbnail((72, 72), Image.Resampling.LANCZOS)
+    arr = np.asarray(probe, dtype=np.float32)
+    if float(arr.std()) < 22.0:
+        return False
+    thresh = otsu(arr.astype(np.uint8))
+    ink = arr < thresh
+    ink_ratio = float(ink.mean())
+    if ink_ratio < 0.04 or ink_ratio > 0.58:
+        return False
+    # Reject heavy grain/bleed-through noise: 1-pixel transitions at 72px
+    h_trans = float((ink[:, 1:] != ink[:, :-1]).mean())
+    v_trans = float((ink[1:, :] != ink[:-1, :]).mean())
+    return (h_trans + v_trans) * 0.5 < 0.18
 
 
 def load_image_index(atlas_root: Path) -> dict[str, str]:
@@ -91,7 +122,7 @@ def thumb_uri(im: Image.Image, *, edge: int = 72) -> str:
     return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
 
 
-def render_book_review_html(proposals: list[dict], checkpoint_name: str) -> str:
+def render_book_review_html(proposals: list[dict], checkpoint_name: str, checkpoint_sha256: str) -> str:
     esc = html.escape
     today = date.today().isoformat()
     cards = []
@@ -102,13 +133,14 @@ def render_book_review_html(proposals: list[dict], checkpoint_name: str) -> str:
         )
         shares = ", ".join(f"{k} {v}" for k, v in sorted(p["counts"].items(), key=lambda kv: -kv[1]))
         badge = "clear" if p["clear"] else "review"
+        live_tag = f" · {p['live_crops']:,} live" if p.get("live_crops") else ""
         cards.append(
             f'<article class="doc {badge}" data-doc="{esc(p["document_id"])}" '
             f'data-style="{esc(p["atlas_style"])}" data-crops="{p["crops"]}" '
             f'data-clear="{"1" if p["clear"] else "0"}">'
             f'<header><h2>{esc(p["document_id"])}</h2>'
             f'<span class="pill {badge}">{esc(p["atlas_style"])} · {p["share"]:.0%} · p̄={p["mean_conf"]:.2f}</span>'
-            f'<span class="meta">{esc(p["corpus"])} · {p["crops"]} crops ({esc(shares)})</span></header>'
+            f'<span class="meta">{esc(p["corpus"])}{live_tag} · {p["crops"]} sampled ({esc(shares)})</span></header>'
             f'<div class="thumbs">{thumbs}</div>'
             f'<div class="btns">'
             + "".join(
@@ -152,6 +184,7 @@ textarea{{width:100%;min-height:180px;font:12px ui-monospace,monospace;backgroun
 </div>
 <script>
 const MODEL = {json.dumps(checkpoint_name)};
+const SHA = {json.dumps(checkpoint_sha256)};
 const TODAY = {json.dumps(today)};
 function refresh() {{
   const n = document.querySelectorAll('.doc .btns button.on').length;
@@ -183,7 +216,8 @@ document.addEventListener('click', async e => {{
         `      - source: reviewer`,
         `        reviewed: ${{TODAY}}`,
         `        note: "confirmed from glyph-style batch contact sheet"`,
-        `      - source: glyph-style`,
+        `      - source: style-teacher`,
+        `        checkpoint_sha256: ${{SHA}}`,
         `        model: ${{JSON.stringify(MODEL)}}`,
         `        crops: ${{d.dataset.crops}}`,
         `        suggested: ${{d.dataset.style}}`
@@ -199,14 +233,52 @@ refresh();
 </script></html>"""
 
 
+def _load_live_unassessed(atlas_root: Path) -> tuple[dict[str, int], set[str]]:
+    """Return ({doc_key: live_unassessed_crop_count}, {doc_key_with_own_review_style})."""
+    out_dir = atlas_root / "work/atlas-v3/out"
+    mirror_p = out_dir / "mirror.sqlite"
+    atlas_p = out_dir / "atlas.sqlite"
+    if not mirror_p.is_file() or not atlas_p.is_file():
+        return {}, set()
+    mirror = sqlite3.connect(f"file:{mirror_p}?mode=ro", uri=True)
+    atlas = sqlite3.connect(f"file:{atlas_p}?mode=ro", uri=True)
+    try:
+        id_to_key = {row[1]: row[0] for row in mirror.execute("SELECT key, id FROM books")}
+        live: dict[str, int] = {}
+        for bid, cnt in atlas.execute("SELECT book, COUNT(*) FROM crops WHERE style = 2 GROUP BY book"):
+            if bid in id_to_key:
+                live[id_to_key[bid]] = int(cnt)
+        # Exclude books that already have a crop with an own review style (refused by scripts/atlas3/styles.py)
+        blocked: set[str] = set()
+        for (bid,) in atlas.execute(
+            "SELECT DISTINCT c.book FROM events e JOIN crops c ON c.id=e.crop "
+            "WHERE e.kind=9 AND e.style IS NOT NULL "
+            "AND NOT EXISTS (SELECT 1 FROM events l WHERE l.crop=e.crop AND l.kind=9 AND l.revision>e.revision)"
+        ):
+            if bid in id_to_key:
+                blocked.add(id_to_key[bid])
+        for (bid,) in atlas.execute(
+            "SELECT DISTINCT c.book FROM reviews r JOIN crops c ON c.id=r.crop WHERE r.style IS NOT r.base_style"
+        ):
+            if bid in id_to_key:
+                blocked.add(id_to_key[bid])
+        return live, blocked
+    finally:
+        mirror.close()
+        atlas.close()
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--atlas-root", type=Path, required=True)
     parser.add_argument("--model", type=Path, required=True, help="Path to glyph-style .pt or .onnx")
-    parser.add_argument("--corpora", nargs="+", required=True, help="Corpus folder names under work/")
+    parser.add_argument("--corpora", nargs="*", default=[], help="Corpus folder names under work/")
+    parser.add_argument("--all-corpora", action="store_true", help="Scan all corpora under work/")
+    parser.add_argument("--live-only", action="store_true", help="Only score books with live unassessed crops in atlas.sqlite")
     parser.add_argument("--out", type=Path, required=True, help="Output directory")
-    parser.add_argument("--per-doc", type=int, default=16, help="Crops sampled per document")
-    parser.add_argument("--max-docs", type=int, default=40, help="Max unassessed documents total")
+    parser.add_argument("--per-doc", type=int, default=16, help="Clean crops sampled per document")
+    parser.add_argument("--pages-per-doc", type=int, default=3, help="Spread-out pages opened per document")
+    parser.add_argument("--max-docs", type=int, default=200, help="Max unassessed documents total (0 = unlimited)")
     parser.add_argument("--clear-share", type=float, default=0.85)
     parser.add_argument("--clear-conf", type=float, default=0.75)
     parser.add_argument("--device", default="auto")
@@ -216,103 +288,154 @@ def main() -> None:
     confirmed = yaml.safe_load(
         (atlas_root / "data/vocab/document-styles.yaml").read_text(encoding="utf-8")
     )["documents"]
+    live_counts, blocked_docs = _load_live_unassessed(atlas_root)
     image_index = load_image_index(atlas_root)
     clf = StyleClassifier(args.model, device=args.device)
+    model_sha = _file_sha256(args.model)
     tax = default_taxonomy()
 
-    proposals: list[dict] = []
-    for corpus_name in args.corpora:
-        if len(proposals) >= args.max_docs:
-            break
+    corpora = list(args.corpora)
+    if args.all_corpora or not corpora:
+        corpora = sorted(p.parent.name for p in (atlas_root / "work").glob("*/units.parquet"))
+
+    # Gather candidate crops per document across requested corpora (skipping docs with own unit/page styles)
+    by_doc_pages: dict[str, dict[str, list[tuple[str, dict]]]] = defaultdict(lambda: defaultdict(list))
+    doc_corpus: dict[str, str] = {}
+    own_styled_docs: set[str] = set()
+
+    for corpus_name in corpora:
         units_path = atlas_root / "work" / corpus_name / "units.parquet"
         pages_path = atlas_root / "work" / corpus_name / "pages.parquet"
         if not units_path.is_file() or not pages_path.is_file():
             continue
-        pages_tbl = pq.read_table(pages_path, columns=["id", "document_id", "image"])
-        page_info = {
-            pid: (did or corpus_name, url)
-            for pid, did, url in zip(
-                pages_tbl["id"].to_pylist(),
-                pages_tbl["document_id"].to_pylist(),
-                pages_tbl["image"].to_pylist(),
-                strict=True,
-            )
-            if pid and url and url in image_index
-        }
-        units_tbl = pq.read_table(units_path, columns=["id", "document_id", "page_id", "box", "script"])
-        by_doc: dict[str, list[tuple[str, str, dict]]] = defaultdict(list)
-        for uid, did, pid, box, script in zip(
+        p_schema = set(pq.read_schema(pages_path).names)
+        p_cols = ["id", "document_id", "image"] + (["style"] if "style" in p_schema else [])
+        pages_tbl = pq.read_table(pages_path, columns=p_cols)
+        p_styles = pages_tbl["style"].to_pylist() if "style" in p_schema else [None] * pages_tbl.num_rows
+        page_info: dict[str, tuple[str, str]] = {}
+        for pid, did, url, pst in zip(
+            pages_tbl["id"].to_pylist(),
+            pages_tbl["document_id"].to_pylist(),
+            pages_tbl["image"].to_pylist(),
+            p_styles,
+            strict=True,
+        ):
+            doc_key = did or corpus_name
+            if pst not in (None, "", "unassessed"):
+                own_styled_docs.add(doc_key)
+            if pid and url and url in image_index:
+                page_info[pid] = (doc_key, url)
+
+        u_schema = set(pq.read_schema(units_path).names)
+        u_cols = ["id", "document_id", "page_id", "box", "script"] + (["style"] if "style" in u_schema else [])
+        units_tbl = pq.read_table(units_path, columns=u_cols)
+        u_styles = units_tbl["style"].to_pylist() if "style" in u_schema else [None] * units_tbl.num_rows
+        for uid, did, pid, box, script, ust in zip(
             units_tbl["id"].to_pylist(),
             units_tbl["document_id"].to_pylist(),
             units_tbl["page_id"].to_pylist(),
             units_tbl["box"].to_pylist(),
             units_tbl["script"].to_pylist(),
+            u_styles,
             strict=True,
         ):
-            if script != "han" or not box or pid not in page_info:
+            if pid in page_info:
+                p_doc, url = page_info[pid]
+                doc_id = did or p_doc
+            else:
+                doc_id = did or corpus_name
+                url = None
+            if ust not in (None, "", "unassessed"):
+                own_styled_docs.add(doc_id)
                 continue
-            p_doc, url = page_info[pid]
-            doc_id = did or p_doc
-            if doc_id in confirmed:
+            if not url or script != "han" or not box:
                 continue
-            by_doc[doc_id].append((uid, url, box))
+            if doc_id in confirmed or doc_id in blocked_docs:
+                continue
+            if args.live_only and doc_id not in live_counts:
+                continue
+            if doc_id not in doc_corpus:
+                doc_corpus[doc_id] = corpus_name
+            by_doc_pages[doc_id][url].append((uid, box))
 
-        page_cache: dict[str, Image.Image] = {}
-        try:
-            for doc_id in sorted(by_doc, key=_rank):
-                if len(proposals) >= args.max_docs:
+    eligible_docs = [d for d in by_doc_pages if d not in own_styled_docs]
+    eligible_docs.sort(key=lambda d: (-live_counts.get(d, 0), _rank(d)))
+    if args.max_docs > 0:
+        eligible_docs = eligible_docs[: args.max_docs]
+
+    proposals: list[dict] = []
+    page_cache: dict[str, Image.Image] = {}
+    try:
+        for doc_id in eligible_docs:
+            pages_map = by_doc_pages[doc_id]
+            urls = sorted(pages_map.keys())
+            if len(urls) > args.pages_per_doc:
+                step = len(urls) / args.pages_per_doc
+                chosen_urls = [urls[min(len(urls) - 1, int((i + 0.5) * step))] for i in range(args.pages_per_doc)]
+                # keep extra fallback pages in case chosen pages have bad scans
+                rest_urls = [u for u in urls if u not in set(chosen_urls)]
+                ordered_urls = chosen_urls + rest_urls[:4]
+            else:
+                ordered_urls = urls
+
+            batch_items: list[tuple[str, str, Image.Image]] = []
+            per_page_cap = max(4, (args.per_doc + max(1, len(ordered_urls[: args.pages_per_doc])) - 1) // max(1, len(ordered_urls[: args.pages_per_doc])))
+            for url in ordered_urls:
+                if len(batch_items) >= args.per_doc:
                     break
-                cands = sorted(by_doc[doc_id], key=lambda x: _rank(x[0]))
-                batch_items: list[tuple[str, str, Image.Image]] = []
-                for uid, url, box in cands:
-                    if len(batch_items) >= args.per_doc:
+                if url not in page_cache:
+                    page_path = find_cached_page(atlas_root, image_index[url])
+                    if page_path is None:
+                        continue
+                    try:
+                        if len(page_cache) >= 8:
+                            for opened in page_cache.values():
+                                opened.close()
+                            page_cache.clear()
+                        page_cache[url] = Image.open(page_path)
+                        page_cache[url].load()
+                    except OSError:
+                        continue
+                cands = sorted(pages_map[url], key=lambda x: _rank(x[0]))
+                taken_here = 0
+                for uid, box in cands:
+                    if len(batch_items) >= args.per_doc or taken_here >= per_page_cap:
                         break
-                    if url not in page_cache:
-                        page_path = find_cached_page(atlas_root, image_index[url])
-                        if page_path is None:
-                            continue
-                        try:
-                            if len(page_cache) >= 6:
-                                for opened in page_cache.values():
-                                    opened.close()
-                                page_cache.clear()
-                            page_cache[url] = Image.open(page_path)
-                            page_cache[url].load()
-                        except OSError:
-                            continue
                     cropped = crop_box(page_cache[url], box)
-                    if cropped is not None:
+                    if cropped is not None and _is_clean_crop(cropped):
                         batch_items.append((uid, url, cropped))
-                if len(batch_items) < 4:
-                    continue
-                preds = clf.predict_batch(batch_items)
-                counts = Counter(p.style for p in preds)
-                top_style, top_n = counts.most_common(1)[0]
-                share = top_n / len(preds)
-                mean_conf = sum(p.probabilities.get(p.style, 0.0) for p in preds) / len(preds)
-                atlas_style = tax.to_glyph_atlas(top_style) or top_style
-                clear = share >= args.clear_share and mean_conf >= args.clear_conf
-                thumbs = [
-                    (thumb_uri(im), pr.style, pr.probabilities.get(pr.style, 0.0))
-                    for (_, _, im), pr in zip(batch_items[:12], preds[:12], strict=True)
-                ]
-                proposals.append(
-                    {
-                        "document_id": doc_id,
-                        "corpus": corpus_name,
-                        "crops": len(preds),
-                        "style": top_style,
-                        "atlas_style": atlas_style,
-                        "share": round(share, 3),
-                        "mean_conf": round(mean_conf, 3),
-                        "clear": clear,
-                        "counts": dict(counts),
-                        "thumbs": thumbs,
-                    }
-                )
-        finally:
-            for opened in page_cache.values():
-                opened.close()
+                        taken_here += 1
+            if len(batch_items) < 4:
+                continue
+            preds = clf.predict_batch(batch_items)
+            counts = Counter(p.style for p in preds)
+            top_style, top_n = counts.most_common(1)[0]
+            share = top_n / len(preds)
+            mean_conf = sum(p.probabilities.get(p.style, 0.0) for p in preds) / len(preds)
+            atlas_style = tax.to_glyph_atlas(top_style) or top_style
+            clear = share >= args.clear_share and mean_conf >= args.clear_conf
+            thumbs = [
+                (thumb_uri(im), pr.style, pr.probabilities.get(pr.style, 0.0))
+                for (_, _, im), pr in zip(batch_items[:12], preds[:12], strict=True)
+            ]
+            proposals.append(
+                {
+                    "document_id": doc_id,
+                    "corpus": doc_corpus[doc_id],
+                    "live_crops": live_counts.get(doc_id, 0),
+                    "crops": len(preds),
+                    "style": top_style,
+                    "atlas_style": atlas_style,
+                    "share": round(share, 3),
+                    "mean_conf": round(mean_conf, 3),
+                    "clear": clear,
+                    "counts": dict(counts),
+                    "thumbs": thumbs,
+                }
+            )
+    finally:
+        for opened in page_cache.values():
+            opened.close()
 
     args.out.mkdir(parents=True, exist_ok=True)
     with (args.out / "proposals.jsonl").open("w", encoding="utf-8") as handle:
@@ -320,10 +443,25 @@ def main() -> None:
             row = {k: v for k, v in p.items() if k != "thumbs"}
             handle.write(json.dumps(row, ensure_ascii=False) + "\n")
     (args.out / "book-review.html").write_text(
-        render_book_review_html(proposals, args.model.name), encoding="utf-8"
+        render_book_review_html(proposals, f"glyph-style/{args.model.parent.name}", model_sha),
+        encoding="utf-8",
     )
     clear_n = sum(p["clear"] for p in proposals)
-    print(json.dumps({"documents": len(proposals), "clear": clear_n, "review": len(proposals) - clear_n}, indent=2))
+    clear_crops = sum(p["live_crops"] for p in proposals if p["clear"])
+    total_crops = sum(p["live_crops"] for p in proposals)
+    print(
+        json.dumps(
+            {
+                "documents": len(proposals),
+                "clear": clear_n,
+                "review": len(proposals) - clear_n,
+                "clear_live_crops": clear_crops,
+                "total_live_crops": total_crops,
+                "skipped_own_style_docs": len(own_styled_docs),
+            },
+            indent=2,
+        )
+    )
 
 
 if __name__ == "__main__":
