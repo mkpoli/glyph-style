@@ -167,6 +167,8 @@ STYLE_CHOICES: tuple[tuple[str, str, str], ...] = (
     ("8", "mixed", "混合"),
 )
 VALID_STYLES = frozenset(key for _, key, _ in STYLE_CHOICES)
+STYLE_ZH: dict[str, str] = {key: zh for _, key, zh in STYLE_CHOICES}
+STYLE_ZH["fangsong"] = "仿宋"
 SKIP_STYLE = "skip"
 
 
@@ -355,12 +357,16 @@ def render_book_review_html(proposals: list[dict], checkpoint_name: str, checkpo
             f'<img src="{uri}" title="{esc(st)} ({conf:.0%})" loading="lazy">'
             for uri, st, conf in p["thumbs"]
         )
-        shares = ", ".join(f"{k} {v}" for k, v in sorted(p["counts"].items(), key=lambda kv: -kv[1]))
+        shares = " · ".join(
+            f"{STYLE_ZH.get(k, k)} {v}"
+            for k, v in sorted(p["counts"].items(), key=lambda kv: -kv[1])
+        )
         badge = "clear" if p["clear"] else "review"
         badge_zh = "高信心" if p["clear"] else "待審"
+        style_zh = STYLE_ZH.get(p["atlas_style"], p["atlas_style"])
         live_tag = f" · {p['live_crops']:,} live" if p.get("live_crops") else ""
         buttons = "".join(
-            f'<button type="button" data-pick="{st}" title="{st} ({key})">'
+            f'<button type="button" data-pick="{st}" class="{"suggested" if st == p["atlas_style"] else ""}" title="{zh} ({st}, {key})">'
             f'<kbd>{key}</kbd>{zh}<span class="en">{st}</span></button>'
             for key, st, zh in STYLE_CHOICES
         )
@@ -370,7 +376,7 @@ def render_book_review_html(proposals: list[dict], checkpoint_name: str, checkpo
             f'data-clear="{"1" if p["clear"] else "0"}">'
             f'<header>'
             f'<div class="title-row"><h2>{esc(p["document_id"])}</h2>'
-            f'<span class="pill {badge}">{badge_zh} · {esc(p["atlas_style"])} {p["share"]:.0%} · p̄={p["mean_conf"]:.2f}</span>'
+            f'<span class="pill {badge}">{badge_zh} · {esc(style_zh)} {p["share"]:.0%} · p̄={p["mean_conf"]:.2f}</span>'
             f'<span class="saved-tag" aria-live="polite"></span></div>'
             f'<div class="meta">{esc(p["corpus"])}{live_tag} · {p["crops"]} sampled ({esc(shares)})</div>'
             f'</header>'
@@ -440,6 +446,8 @@ body{{margin:0;background:var(--bg);color:var(--ink);font:14px/1.5 Inter,"Noto S
 .thumbs img{{width:72px;height:72px;object-fit:contain;background:var(--thumb-bg);border:1px solid var(--ln);border-radius:6px;padding:2px}}
 .btns{{display:flex;flex-wrap:wrap;gap:6px}}
 .btns button{{display:inline-flex;align-items:center;gap:5px;padding:5px 10px;border:1px solid var(--ln);border-radius:8px;background:var(--bg);color:var(--ink);cursor:pointer;font-size:13px;font-weight:500;transition:all .12s}}
+.btns button.suggested:not(.on){{background:var(--ac-bg);border-color:color-mix(in srgb,var(--ac) 55%,transparent);color:var(--ac);font-weight:600}}
+.btns button.suggested:not(.on) kbd,.btns button.suggested:not(.on) .en{{color:var(--ac);border-color:color-mix(in srgb,var(--ac) 45%,transparent)}}
 .btns button:hover{{border-color:var(--ac)}}
 .btns button.on{{background:var(--ac);border-color:var(--ac);color:#fff;font-weight:600}}
 .btns button.on kbd,.btns button.on .en{{color:rgba(255,255,255,.85);border-color:rgba(255,255,255,.35)}}
@@ -473,6 +481,7 @@ body{{margin:0;background:var(--bg);color:var(--ink);font:14px/1.5 Inter,"Noto S
     <div class="prog-track"><div id="prog-fill" class="prog-fill"></div></div>
     <div class="keys-hint">
       <span>j / k 切換書目</span>
+      <span>Enter 採納預選</span>
       <span>1楷 2行 3草 4隸 5篆 6宋明 7黑 8混</span>
       <span>0 略過 · u 復原</span>
     </div>
@@ -485,6 +494,7 @@ const MODEL = {json.dumps(checkpoint_name)};
 const SHA = {json.dumps(checkpoint_sha256)};
 const TODAY = {json.dumps(today)};
 const KEY_MAP = {{'1':'regular','2':'running','3':'cursive','4':'clerical','5':'seal','6':'ming','7':'gothic','8':'mixed','0':'skip','s':'skip'}};
+const STYLE_ZH = {json.dumps(STYLE_ZH, ensure_ascii=False)};
 const docs = Array.from(document.querySelectorAll('.doc'));
 const state = new Map();
 const historyStack = [];
@@ -516,7 +526,7 @@ function renderDoc(el) {{
   for (const b of el.querySelectorAll('.btns button')) {{
     b.classList.toggle('on', Boolean(pick) && b.dataset.pick === pick);
   }}
-  el.querySelector('.saved-tag').textContent = isSkip ? '— 已略過' : (pick ? `✓ ${{pick}}` : '');
+  el.querySelector('.saved-tag').textContent = isSkip ? '— 已略過' : (pick ? `✓ ${{STYLE_ZH[pick] || pick}}` : '');
 }}
 
 function visibleDocs() {{
@@ -668,6 +678,9 @@ document.addEventListener('keydown', async e => {{
     await pickStyle(last.el, last.prev, {{advance: false, recordUndo: false}});
     applyFilter();
     setFocus(last.el, true);
+  }} else if ((e.key === 'Enter' || e.key === ' ') && focusedDoc) {{
+    e.preventDefault();
+    await pickStyle(focusedDoc, focusedDoc.dataset.style, {{advance: true}});
   }} else if (Object.prototype.hasOwnProperty.call(KEY_MAP, k) && focusedDoc) {{
     e.preventDefault();
     await pickStyle(focusedDoc, KEY_MAP[k], {{advance: true}});
