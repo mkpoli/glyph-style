@@ -167,6 +167,7 @@ STYLE_CHOICES: tuple[tuple[str, str, str], ...] = (
     ("8", "mixed", "混合"),
 )
 VALID_STYLES = frozenset(key for _, key, _ in STYLE_CHOICES)
+SKIP_STYLE = "skip"
 
 
 def format_decisions_yaml(decisions: dict[str, dict]) -> str:
@@ -174,7 +175,7 @@ def format_decisions_yaml(decisions: dict[str, dict]) -> str:
     lines: list[str] = []
     for doc_id, rec in decisions.items():
         style = rec.get("style") or ""
-        if not style:
+        if not style or style == SKIP_STYLE:
             continue
         reviewed = rec.get("reviewed") or date.today().isoformat()
         model = rec.get("model") or "glyph-style"
@@ -245,7 +246,7 @@ class DecisionStore:
                     if not doc:
                         continue
                     style = str(raw.get("style") or "").strip()
-                    if style and style not in VALID_STYLES:
+                    if style and style not in VALID_STYLES and style != SKIP_STYLE:
                         continue
                     rec = {
                         "ts": now,
@@ -265,7 +266,9 @@ class DecisionStore:
             tmp_yaml = self.yaml_path.with_suffix(".yaml.tmp")
             tmp_yaml.write_text(format_decisions_yaml(self._state), encoding="utf-8")
             os.replace(tmp_yaml, self.yaml_path)
-            return {"ok": True, "count": len(self._state), "yaml_path": str(self.yaml_path.name)}
+            styled_count = sum(1 for rec in self._state.values() if rec.get("style") and rec.get("style") != SKIP_STYLE)
+            skipped_count = sum(1 for rec in self._state.values() if rec.get("style") == SKIP_STYLE)
+            return {"ok": True, "count": styled_count, "skipped": skipped_count, "yaml_path": str(self.yaml_path.name)}
 
 
 def serve_book_review(out_dir: Path, *, host: str = "0.0.0.0", port: int = 8791) -> None:
@@ -373,7 +376,7 @@ def render_book_review_html(proposals: list[dict], checkpoint_name: str, checkpo
             f'</header>'
             f'<div class="thumbs">{thumbs}</div>'
             f'<div class="btns">{buttons}'
-            f'<button type="button" class="skip-btn" data-pick="" title="略過 (0)"><kbd>0</kbd>略過</button>'
+            f'<button type="button" class="skip-btn" data-pick="skip" title="略過 (0 / s)"><kbd>0</kbd>略過</button>'
             f'</div></article>'
         )
 
@@ -424,6 +427,7 @@ body{{margin:0;background:var(--bg);color:var(--ink);font:14px/1.5 Inter,"Noto S
 .doc{{background:var(--sf);border:1px solid var(--ln);border-radius:12px;padding:14px 16px;margin:12px 0;display:grid;gap:10px;transition:border-color .15s,box-shadow .15s}}
 .doc.focused{{border-color:var(--ac);box-shadow:0 0 0 2px var(--ac-bg)}}
 .doc.decided{{border-left:3px solid var(--ok)}}
+.doc.skipped{{border-left:3px solid var(--mut);opacity:.72}}
 .doc[hidden]{{display:none}}
 .title-row{{display:flex;flex-wrap:wrap;gap:8px 10px;align-items:center}}
 .doc h2{{margin:0;font:600 14px ui-monospace,SFMono-Regular,Menlo,monospace}}
@@ -440,6 +444,8 @@ body{{margin:0;background:var(--bg);color:var(--ink);font:14px/1.5 Inter,"Noto S
 .btns button.on{{background:var(--ac);border-color:var(--ac);color:#fff;font-weight:600}}
 .btns button.on kbd,.btns button.on .en{{color:rgba(255,255,255,.85);border-color:rgba(255,255,255,.35)}}
 .btns button.skip-btn{{color:var(--mut)}}
+.btns button.skip-btn.on{{background:var(--sf2);border-color:var(--mut);color:var(--ink)}}
+.btns button.skip-btn.on kbd{{color:var(--ink);border-color:var(--mut)}}
 .btns kbd{{font:600 10px ui-monospace,monospace;padding:1px 4px;border:1px solid var(--ln);border-radius:4px;color:var(--mut)}}
 .btns .en{{font-size:11px;color:var(--mut);font-weight:400}}
 .empty-msg{{text-align:center;color:var(--mut);padding:48px 16px;font-size:14px}}
@@ -457,6 +463,7 @@ body{{margin:0;background:var(--bg);color:var(--ink);font:14px/1.5 Inter,"Noto S
         <button type="button" data-filter="all">全部 ({len(proposals)})</button>
         <button type="button" data-filter="clear">高信心 ({clear_count})</button>
         <button type="button" data-filter="done">已審 (<span id="done-cnt">0</span>)</button>
+        <button type="button" data-filter="skipped">已略過 (<span id="skip-cnt">0</span>)</button>
       </div>
       <div class="spacer"></div>
       <button type="button" id="accept-clear" class="act-btn pri">一鍵採納高信心 ({clear_count})</button>
@@ -477,7 +484,7 @@ body{{margin:0;background:var(--bg);color:var(--ink);font:14px/1.5 Inter,"Noto S
 const MODEL = {json.dumps(checkpoint_name)};
 const SHA = {json.dumps(checkpoint_sha256)};
 const TODAY = {json.dumps(today)};
-const KEY_MAP = {{'1':'regular','2':'running','3':'cursive','4':'clerical','5':'seal','6':'ming','7':'gothic','8':'mixed','0':'','s':''}};
+const KEY_MAP = {{'1':'regular','2':'running','3':'cursive','4':'clerical','5':'seal','6':'ming','7':'gothic','8':'mixed','0':'skip','s':'skip'}};
 const docs = Array.from(document.querySelectorAll('.doc'));
 const state = new Map();
 const historyStack = [];
@@ -503,11 +510,13 @@ function setSavePill(mode, text) {{
 
 function renderDoc(el) {{
   const pick = state.get(el.dataset.doc) || '';
-  el.classList.toggle('decided', Boolean(pick));
+  const isSkip = pick === 'skip';
+  el.classList.toggle('decided', Boolean(pick) && !isSkip);
+  el.classList.toggle('skipped', isSkip);
   for (const b of el.querySelectorAll('.btns button')) {{
     b.classList.toggle('on', Boolean(pick) && b.dataset.pick === pick);
   }}
-  el.querySelector('.saved-tag').textContent = pick ? `✓ ${{pick}}` : '';
+  el.querySelector('.saved-tag').textContent = isSkip ? '— 已略過' : (pick ? `✓ ${{pick}}` : '');
 }}
 
 function visibleDocs() {{
@@ -526,12 +535,16 @@ function setFocus(el, scroll = false) {{
 function applyFilter() {{
   let shown = 0;
   for (const el of docs) {{
-    const decided = state.has(el.dataset.doc);
+    const pick = state.get(el.dataset.doc) || '';
+    const isSkip = pick === 'skip';
+    const decided = Boolean(pick) && !isSkip;
+    const handled = Boolean(pick);
     const isClear = el.dataset.clear === '1';
     let show = true;
-    if (activeFilter === 'review') show = !isClear && !decided;
+    if (activeFilter === 'review') show = !isClear && !handled;
     else if (activeFilter === 'clear') show = isClear;
     else if (activeFilter === 'done') show = decided;
+    else if (activeFilter === 'skipped') show = isSkip;
     el.hidden = !show;
     if (show) shown++;
   }}
@@ -544,11 +557,16 @@ function applyFilter() {{
 }}
 
 function refreshCounts() {{
-  const n = state.size;
-  document.querySelector('#done-cnt').textContent = String(n);
-  document.querySelector('#prog-fill').style.width = `${{docs.length ? (n / docs.length) * 100 : 0}}%`;
+  let styled = 0, skipped = 0;
+  for (const v of state.values()) {{
+    if (v === 'skip') skipped++;
+    else if (v) styled++;
+  }}
+  document.querySelector('#done-cnt').textContent = String(styled);
+  document.querySelector('#skip-cnt').textContent = String(skipped);
+  document.querySelector('#prog-fill').style.width = `${{docs.length ? ((styled + skipped) / docs.length) * 100 : 0}}%`;
   document.querySelector('#undo-btn').disabled = historyStack.length === 0;
-  if (serverOnline) setSavePill('', `已自動儲存 ${{n}} / ${{docs.length}} 筆`);
+  if (serverOnline) setSavePill('', `已自動儲存 ${{styled}} 筆` + (skipped ? ` · 略過 ${{skipped}}` : '') + ` / ${{docs.length}}`);
 }}
 
 async function persistItems(items) {{
