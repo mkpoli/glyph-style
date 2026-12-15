@@ -197,7 +197,7 @@ def main() -> None:
         ):
             if pid not in page_info or script != "han" or not box:
                 continue
-            if ucode is not None and not _is_han_unicode(ucode):
+            if not _is_han_unicode(ucode):
                 continue
             p_doc, url = page_info[pid]
             doc_id = did or p_doc

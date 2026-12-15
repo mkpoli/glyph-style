@@ -835,8 +835,8 @@ def main() -> None:
                 continue
             if not url or script != "han" or not box:
                 continue
-            # Exclude Kana and non-Han symbols even if upstream tagged them `script == "han"`
-            if ucode is not None and not _is_han_unicode(ucode):
+            # Require a verified CJK Unified Ideograph codepoint whenever the corpus carries unicode labels (excludes Kana & unlabelled non-Han)
+            if "unicode" in u_schema and not _is_han_unicode(ucode):
                 continue
             if doc_id in confirmed or doc_id in blocked_docs:
                 continue
