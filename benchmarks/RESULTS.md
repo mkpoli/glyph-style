@@ -19,6 +19,12 @@ All checkpoints below are evaluated with `benchmarks/score.py` under the rules i
 | `seal` | 0.957 |
 | `open-fonts` subset (overall) | 1.000 |
 
+## `glyph-style-bench-v1` Held-Out Book Benchmark (`n = 558` test crops, book-disjoint)
+
+| Version | Test Acc | Macro-F1 | Far-Error Rate | `regular` F1 | `cursive` F1 | `running` F1 | `ming` F1 | `gothic` F1 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `v0.6.0` (pre-v1 train) | 73.1% | 0.603 | 1.61% | 0.859 | 0.667 | 0.288 | 0.204 | 1.000 |
+
 ## Reproducing `v0.6.0` Evaluation
 
 ```sh
