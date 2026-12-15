@@ -1,11 +1,12 @@
-"""GPU batch style predictor & 1-click book-level contact sheet generator for `glyph-atlas`.
+"""GPU batch style predictor & auto-saving book-level contact sheet for `glyph-atlas`.
 
 Samples up to `--per-doc` Han crops per unassessed document directly from `work/<corpus>/*.parquet`
 and `cache/images/index.parquet`, runs a calibrated `glyph-style` checkpoint (`.pt` on CUDA or
 `.onnx`), aggregates per-document style agreement, and writes:
 - `proposals.jsonl`: per-document predicted style, share, mean confidence, and crop counts
-- `book-review.html`: 1-click contact sheet emitting YAML ready for `data/vocab/document-styles.yaml`
-  (followed by `scripts/atlas3/styles.py` + `scripts/atlas3/publish.py --approve-styles N`).
+- `book-review.html`: keyboard-first auto-saving contact sheet (`--serve` / `--serve-dir`) that
+  persists every click directly to `decisions.jsonl` and `decisions.yaml` (ready for
+  `data/vocab/document-styles.yaml`, followed by `scripts/atlas3/styles.py` + `publish.py`).
 """
 # ruff: noqa: E501
 from __future__ import annotations
@@ -16,19 +17,19 @@ import hashlib
 import html
 import io
 import json
+import os
 import sqlite3
+import threading
 from collections import Counter, defaultdict
-from datetime import date
+from datetime import UTC, date, datetime
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import TYPE_CHECKING
+from urllib.parse import urlparse
 
-import numpy as np
-import pyarrow.parquet as pq
-import yaml
-from PIL import Image
-
-from glyph_style.model import StyleClassifier
-from glyph_style.preprocess import otsu
-from glyph_style.taxonomy import default_taxonomy
+if TYPE_CHECKING:
+    from PIL import Image
 
 
 def _rank(key: str) -> str:
@@ -67,10 +68,15 @@ def _file_sha256(path: Path) -> str:
 
 def _is_clean_crop(im: Image.Image) -> bool:
     """Reject tiny, washed-out, all-ink, or heavy-speckle bad-scan crops."""
+    import numpy as np
+    from PIL import Image as PilImage
+
+    from glyph_style.preprocess import otsu
+
     if min(im.size) < 20:
         return False
     probe = im.convert("L")
-    probe.thumbnail((72, 72), Image.Resampling.LANCZOS)
+    probe.thumbnail((72, 72), PilImage.Resampling.LANCZOS)
     arr = np.asarray(probe, dtype=np.float32)
     if float(arr.std()) < 22.0:
         return False
@@ -86,6 +92,8 @@ def _is_clean_crop(im: Image.Image) -> bool:
 
 
 def load_image_index(atlas_root: Path) -> dict[str, str]:
+    import pyarrow.parquet as pq
+
     idx_path = atlas_root / "cache/images/index.parquet"
     if not idx_path.is_file():
         return {}
@@ -120,6 +128,8 @@ def find_cached_page(atlas_root: Path, sha256: str) -> Path | None:
 
 
 def crop_box(page_img: Image.Image, box: dict, *, max_edge: int = 384) -> Image.Image | None:
+    from PIL import Image as PilImage
+
     x, y, w, h = float(box["x"]), float(box["y"]), float(box["w"]), float(box["h"])
     if w <= 1 or h <= 1:
         return None
@@ -132,126 +142,538 @@ def crop_box(page_img: Image.Image, box: dict, *, max_edge: int = 384) -> Image.
         return None
     crop = page_img.crop((left, top, right, bottom))
     if max(crop.size) > max_edge:
-        crop.thumbnail((max_edge, max_edge), Image.Resampling.LANCZOS)
+        crop.thumbnail((max_edge, max_edge), PilImage.Resampling.LANCZOS)
     return crop
 
 
 def thumb_uri(im: Image.Image, *, edge: int = 72) -> str:
+    from PIL import Image as PilImage
+
     copy = im.convert("L")
-    copy.thumbnail((edge, edge), Image.Resampling.LANCZOS)
+    copy.thumbnail((edge, edge), PilImage.Resampling.LANCZOS)
     buf = io.BytesIO()
     copy.save(buf, format="JPEG", quality=75)
     return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+
+
+STYLE_CHOICES: tuple[tuple[str, str, str], ...] = (
+    ("1", "regular", "楷書"),
+    ("2", "running", "行書"),
+    ("3", "cursive", "草書"),
+    ("4", "clerical", "隸書"),
+    ("5", "seal", "篆書"),
+    ("6", "ming", "宋明"),
+    ("7", "gothic", "黑體"),
+    ("8", "mixed", "混合"),
+)
+VALID_STYLES = frozenset(key for _, key, _ in STYLE_CHOICES)
+
+
+def format_decisions_yaml(decisions: dict[str, dict]) -> str:
+    """Render confirmed decisions as `document-styles.yaml` entries."""
+    lines: list[str] = []
+    for doc_id, rec in decisions.items():
+        style = rec.get("style") or ""
+        if not style:
+            continue
+        reviewed = rec.get("reviewed") or date.today().isoformat()
+        model = rec.get("model") or "glyph-style"
+        sha = rec.get("sha") or ""
+        crops = int(rec.get("crops") or 0)
+        suggested = rec.get("suggested") or style
+        lines.extend(
+            [
+                f"  {json.dumps(doc_id, ensure_ascii=False)}:",
+                f"    style: {style}",
+                "    evidence:",
+                "      - source: reviewer",
+                f"        reviewed: {reviewed}",
+                '        note: "confirmed from glyph-style batch contact sheet"',
+                "      - source: style-teacher",
+                f"        checkpoint_sha256: {sha}",
+                f"        model: {json.dumps(model, ensure_ascii=False)}",
+                f"        crops: {crops}",
+                f"        suggested: {suggested}",
+            ]
+        )
+    return "\n".join(lines) + ("\n" if lines else "")
+
+
+class DecisionStore:
+    """Thread-safe append-only JSONL + atomic YAML store for book-review decisions."""
+
+    def __init__(self, out_dir: Path) -> None:
+        self.out_dir = out_dir
+        self.jsonl_path = out_dir / "decisions.jsonl"
+        self.yaml_path = out_dir / "decisions.yaml"
+        self._lock = threading.Lock()
+        self._state: dict[str, dict] = {}
+        self._load()
+
+    def _load(self) -> None:
+        if not self.jsonl_path.is_file():
+            return
+        with self.jsonl_path.open("r", encoding="utf-8") as handle:
+            for line in handle:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    rec = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                doc = rec.get("doc")
+                if not doc:
+                    continue
+                if rec.get("style"):
+                    self._state[doc] = rec
+                else:
+                    self._state.pop(doc, None)
+
+    def snapshot(self) -> dict[str, str]:
+        with self._lock:
+            return {doc: rec["style"] for doc, rec in self._state.items() if rec.get("style")}
+
+    def record(self, items: list[dict]) -> dict:
+        now = datetime.now(UTC).isoformat(timespec="seconds")
+        today = date.today().isoformat()
+        with self._lock:
+            self.out_dir.mkdir(parents=True, exist_ok=True)
+            with self.jsonl_path.open("a", encoding="utf-8") as handle:
+                for raw in items:
+                    doc = str(raw.get("doc") or "").strip()
+                    if not doc:
+                        continue
+                    style = str(raw.get("style") or "").strip()
+                    if style and style not in VALID_STYLES:
+                        continue
+                    rec = {
+                        "ts": now,
+                        "reviewed": str(raw.get("reviewed") or today),
+                        "doc": doc,
+                        "style": style,
+                        "crops": int(raw.get("crops") or 0),
+                        "suggested": str(raw.get("suggested") or style),
+                        "model": str(raw.get("model") or "glyph-style"),
+                        "sha": str(raw.get("sha") or ""),
+                    }
+                    handle.write(json.dumps(rec, ensure_ascii=False) + "\n")
+                    if style:
+                        self._state[doc] = rec
+                    else:
+                        self._state.pop(doc, None)
+            tmp_yaml = self.yaml_path.with_suffix(".yaml.tmp")
+            tmp_yaml.write_text(format_decisions_yaml(self._state), encoding="utf-8")
+            os.replace(tmp_yaml, self.yaml_path)
+            return {"ok": True, "count": len(self._state), "yaml_path": str(self.yaml_path.name)}
+
+
+def serve_book_review(out_dir: Path, *, host: str = "0.0.0.0", port: int = 8791) -> None:
+    """Serve `book-review.html` with live `/api/decisions` and `/api/decision` auto-save."""
+    out_dir = out_dir.resolve()
+    html_path = out_dir / "book-review.html"
+    if not html_path.is_file():
+        raise FileNotFoundError(f"Missing {html_path}")
+    store = DecisionStore(out_dir)
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: object) -> None:
+            return
+
+        def _send_json(self, payload: dict, status: int = HTTPStatus.OK) -> None:
+            body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self) -> None:
+            path = urlparse(self.path).path
+            if path in ("/", "/index.html", "/book-review.html"):
+                body = html_path.read_bytes()
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            if path == "/api/decisions":
+                decisions = store.snapshot()
+                self._send_json({"decisions": decisions, "count": len(decisions)})
+                return
+            if path == "/api/decisions.yaml":
+                body = store.yaml_path.read_bytes() if store.yaml_path.is_file() else b""
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "text/yaml; charset=utf-8")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            self.send_error(HTTPStatus.NOT_FOUND)
+
+        def do_POST(self) -> None:
+            path = urlparse(self.path).path
+            if path != "/api/decision":
+                self.send_error(HTTPStatus.NOT_FOUND)
+                return
+            length = int(self.headers.get("Content-Length") or 0)
+            try:
+                payload = json.loads(self.rfile.read(length).decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                self._send_json({"ok": False, "error": "invalid json"}, HTTPStatus.BAD_REQUEST)
+                return
+            items = payload.get("items") if isinstance(payload, dict) and "items" in payload else [payload]
+            if not isinstance(items, list):
+                self._send_json({"ok": False, "error": "expected object or items list"}, HTTPStatus.BAD_REQUEST)
+                return
+            result = store.record([item for item in items if isinstance(item, dict)])
+            self._send_json(result)
+
+    server = ThreadingHTTPServer((host, port), Handler)
+    print(f"Serving {html_path.name} on http://127.0.0.1:{port}/ (auto-saving to {out_dir.name}/decisions.yaml)", flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
 
 
 def render_book_review_html(proposals: list[dict], checkpoint_name: str, checkpoint_sha256: str) -> str:
     esc = html.escape
     today = date.today().isoformat()
     cards = []
-    for p in proposals:
+    for idx, p in enumerate(proposals):
         thumbs = "".join(
-            f'<img src="{uri}" title="{esc(st)} ({conf:.0%})">'
+            f'<img src="{uri}" title="{esc(st)} ({conf:.0%})" loading="lazy">'
             for uri, st, conf in p["thumbs"]
         )
         shares = ", ".join(f"{k} {v}" for k, v in sorted(p["counts"].items(), key=lambda kv: -kv[1]))
         badge = "clear" if p["clear"] else "review"
+        badge_zh = "高信心" if p["clear"] else "待審"
         live_tag = f" · {p['live_crops']:,} live" if p.get("live_crops") else ""
+        buttons = "".join(
+            f'<button type="button" data-pick="{st}" title="{st} ({key})">'
+            f'<kbd>{key}</kbd>{zh}<span class="en">{st}</span></button>'
+            for key, st, zh in STYLE_CHOICES
+        )
         cards.append(
-            f'<article class="doc {badge}" data-doc="{esc(p["document_id"])}" '
+            f'<article class="doc {badge}" data-idx="{idx}" data-doc="{esc(p["document_id"])}" '
             f'data-style="{esc(p["atlas_style"])}" data-crops="{p["crops"]}" '
             f'data-clear="{"1" if p["clear"] else "0"}">'
-            f'<header><h2>{esc(p["document_id"])}</h2>'
-            f'<span class="pill {badge}">{esc(p["atlas_style"])} · {p["share"]:.0%} · p̄={p["mean_conf"]:.2f}</span>'
-            f'<span class="meta">{esc(p["corpus"])}{live_tag} · {p["crops"]} sampled ({esc(shares)})</span></header>'
+            f'<header>'
+            f'<div class="title-row"><h2>{esc(p["document_id"])}</h2>'
+            f'<span class="pill {badge}">{badge_zh} · {esc(p["atlas_style"])} {p["share"]:.0%} · p̄={p["mean_conf"]:.2f}</span>'
+            f'<span class="saved-tag" aria-live="polite"></span></div>'
+            f'<div class="meta">{esc(p["corpus"])}{live_tag} · {p["crops"]} sampled ({esc(shares)})</div>'
+            f'</header>'
             f'<div class="thumbs">{thumbs}</div>'
-            f'<div class="btns">'
-            + "".join(
-                f'<button type="button" data-pick="{st}" class="{"on" if st == p["atlas_style"] and p["clear"] else ""}">{st}</button>'
-                for st in ("regular", "running", "cursive", "clerical", "seal", "ming", "gothic", "mixed")
-            )
-            + '<button type="button" data-pick="">skip</button></div></article>'
+            f'<div class="btns">{buttons}'
+            f'<button type="button" class="skip-btn" data-pick="" title="略過 (0)"><kbd>0</kbd>略過</button>'
+            f'</div></article>'
         )
 
-    return f"""<!doctype html><html lang="en"><meta charset="utf-8">
-<title>Book Style Proposals — glyph-style</title>
+    clear_count = sum(1 for p in proposals if p["clear"])
+    review_count = len(proposals) - clear_count
+
+    return f"""<!doctype html><html lang="zh-Hant"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>書體批次審閱 — glyph-style</title>
 <style>
-:root{{color-scheme:light dark;--bg:light-dark(#fafafa,#121215);--sf:light-dark(#fff,#1b1b1f);--ink:light-dark(#19191c,#e6e6ea);--mut:light-dark(#77777f,#9d9da6);--ln:light-dark(#e3e3e7,#2e2e35);--ac:#6356e5;--ok:#2e6b45;--warn:#996c1f}}
-body{{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 Inter,"Noto Sans CJK TC",system-ui,sans-serif}}
-.wrap{{max-width:1100px;margin:0 auto;padding:18px 16px 60px}}
-.bar{{position:sticky;top:0;background:var(--bg);border-bottom:1px solid var(--ln);padding:10px 0;display:flex;gap:10px;align-items:center;z-index:2}}
-.bar button{{padding:6px 12px;border:1px solid var(--ln);border-radius:6px;background:var(--sf);color:var(--ink);cursor:pointer}}
-.bar button.pri{{background:var(--ac);border-color:var(--ac);color:#fff;font-weight:600}}
-.doc{{background:var(--sf);border:1px solid var(--ln);border-radius:10px;padding:12px 14px;margin:12px 0;display:grid;gap:8px}}
-.doc header{{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:baseline}}
-.doc h2{{margin:0;font:600 14px ui-monospace,monospace}}
-.pill{{font-size:12px;padding:2px 8px;border-radius:999px;border:1px solid currentColor}}
-.pill.clear{{color:var(--ok)}} .pill.review{{color:var(--warn)}}
-.meta{{font-size:12px;color:var(--mut)}}
-.thumbs{{display:flex;flex-wrap:wrap;gap:5px}}
-.thumbs img{{width:64px;height:64px;object-fit:contain;background:#fff;border:1px solid var(--ln);border-radius:4px}}
-.btns{{display:flex;flex-wrap:wrap;gap:5px}}
-.btns button{{padding:3px 10px;border:1px solid var(--ln);border-radius:999px;background:var(--bg);color:var(--ink);cursor:pointer;font-size:12px}}
+:root{{
+  color-scheme:light dark;
+  --bg:#fafafa;--sf:#ffffff;--sf2:#f3f3f6;--ink:#19191c;--mut:#77777f;--ln:#e3e3e7;
+  --ac:#6356e5;--ac-bg:rgba(99,86,229,.1);--ok:#2e6b45;--ok-bg:rgba(46,107,69,.1);
+  --warn:#996c1f;--warn-bg:rgba(153,108,31,.1);--thumb-bg:#ffffff;
+}}
+:root[data-theme="dark"]{{
+  --bg:#121215;--sf:#1b1b1f;--sf2:#24242a;--ink:#e6e6ea;--mut:#9d9da6;--ln:#2e2e35;
+  --ac:#8b82f6;--ac-bg:rgba(139,130,246,.16);--ok:#62c588;--ok-bg:rgba(98,197,136,.14);
+  --warn:#e0a84b;--warn-bg:rgba(224,168,75,.14);--thumb-bg:#f4f4f6;
+}}
+*{{box-sizing:border-box;scrollbar-width:thin;scrollbar-color:var(--ln) transparent}}
+::-webkit-scrollbar{{width:6px;height:6px}}
+::-webkit-scrollbar-track{{background:transparent}}
+::-webkit-scrollbar-thumb{{background:var(--ln);border-radius:3px}}
+body{{margin:0;background:var(--bg);color:var(--ink);font:14px/1.5 Inter,"Noto Sans TC","Noto Sans CJK TC",system-ui,sans-serif}}
+.wrap{{max-width:1120px;margin:0 auto;padding:18px 18px 80px}}
+.top{{display:flex;justify-content:space-between;align-items:baseline;gap:12px;flex-wrap:wrap;margin-bottom:10px}}
+.top h1{{margin:0;font-size:20px;font-weight:700;letter-spacing:-.01em}}
+.top .sub{{font-size:12px;color:var(--mut)}}
+.bar{{position:sticky;top:0;z-index:10;background:color-mix(in srgb,var(--bg) 92%,transparent);backdrop-filter:blur(8px);border-bottom:1px solid var(--ln);padding:10px 0 8px;margin-bottom:14px}}
+.bar-row{{display:flex;flex-wrap:wrap;gap:8px;align-items:center}}
+.status-pill{{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:600;padding:4px 10px;border-radius:999px;background:var(--ok-bg);color:var(--ok)}}
+.status-pill.saving{{background:var(--ac-bg);color:var(--ac)}}
+.status-pill.offline{{background:var(--warn-bg);color:var(--warn)}}
+.status-dot{{width:7px;height:7px;border-radius:50%;background:currentColor}}
+.tabs{{display:inline-flex;gap:4px;background:var(--sf2);padding:3px;border-radius:8px;border:1px solid var(--ln)}}
+.tabs button{{border:0;background:transparent;color:var(--mut);padding:4px 10px;border-radius:6px;font-size:12px;font-weight:500;cursor:pointer}}
+.tabs button.active{{background:var(--sf);color:var(--ink);box-shadow:0 1px 2px rgba(0,0,0,.06)}}
+.spacer{{flex:1}}
+.act-btn{{padding:5px 11px;border:1px solid var(--ln);border-radius:7px;background:var(--sf);color:var(--ink);cursor:pointer;font-size:12px;font-weight:500}}
+.act-btn:hover{{border-color:var(--ac);color:var(--ac)}}
+.act-btn.pri{{background:var(--ac);border-color:var(--ac);color:#fff}}
+.act-btn.pri:hover{{opacity:.92;color:#fff}}
+.prog-track{{height:3px;background:var(--ln);border-radius:999px;margin-top:8px;overflow:hidden}}
+.prog-fill{{height:100%;width:0%;background:var(--ac);transition:width .18s ease}}
+.keys-hint{{font-size:11px;color:var(--mut);margin-top:5px;display:flex;gap:12px;flex-wrap:wrap}}
+.doc{{background:var(--sf);border:1px solid var(--ln);border-radius:12px;padding:14px 16px;margin:12px 0;display:grid;gap:10px;transition:border-color .15s,box-shadow .15s}}
+.doc.focused{{border-color:var(--ac);box-shadow:0 0 0 2px var(--ac-bg)}}
+.doc.decided{{border-left:3px solid var(--ok)}}
+.doc[hidden]{{display:none}}
+.title-row{{display:flex;flex-wrap:wrap;gap:8px 10px;align-items:center}}
+.doc h2{{margin:0;font:600 14px ui-monospace,SFMono-Regular,Menlo,monospace}}
+.pill{{font-size:12px;padding:2px 8px;border-radius:999px;font-weight:500}}
+.pill.clear{{background:var(--ok-bg);color:var(--ok)}}
+.pill.review{{background:var(--warn-bg);color:var(--warn)}}
+.saved-tag{{font-size:11px;font-weight:600;color:var(--ok);margin-left:auto}}
+.meta{{font-size:12px;color:var(--mut);margin-top:2px}}
+.thumbs{{display:flex;flex-wrap:wrap;gap:6px}}
+.thumbs img{{width:72px;height:72px;object-fit:contain;background:var(--thumb-bg);border:1px solid var(--ln);border-radius:6px;padding:2px}}
+.btns{{display:flex;flex-wrap:wrap;gap:6px}}
+.btns button{{display:inline-flex;align-items:center;gap:5px;padding:5px 10px;border:1px solid var(--ln);border-radius:8px;background:var(--bg);color:var(--ink);cursor:pointer;font-size:13px;font-weight:500;transition:all .12s}}
+.btns button:hover{{border-color:var(--ac)}}
 .btns button.on{{background:var(--ac);border-color:var(--ac);color:#fff;font-weight:600}}
-textarea{{width:100%;min-height:180px;font:12px ui-monospace,monospace;background:var(--sf);color:var(--ink);border:1px solid var(--ln);border-radius:8px;padding:8px}}
+.btns button.on kbd,.btns button.on .en{{color:rgba(255,255,255,.85);border-color:rgba(255,255,255,.35)}}
+.btns button.skip-btn{{color:var(--mut)}}
+.btns kbd{{font:600 10px ui-monospace,monospace;padding:1px 4px;border:1px solid var(--ln);border-radius:4px;color:var(--mut)}}
+.btns .en{{font-size:11px;color:var(--mut);font-weight:400}}
+.empty-msg{{text-align:center;color:var(--mut);padding:48px 16px;font-size:14px}}
 </style>
 <div class="wrap">
-<h1>Book Style Proposals ({len(proposals)} unassessed books)</h1>
-<div class="bar">
-  <span id="cnt"></span>
-  <button type="button" id="accept-clear">Select all clear</button>
-  <button type="button" id="copy-yaml" class="pri">Copy document-styles.yaml entries</button>
-</div>
-<textarea id="out" hidden readonly></textarea>
-{"".join(cards)}
+  <div class="top">
+    <h1>書體批次審閱</h1>
+    <span class="sub">{len(proposals)} 本未標註 · {review_count} 待審 · {clear_count} 高信心 · {esc(checkpoint_name)}</span>
+  </div>
+  <div class="bar">
+    <div class="bar-row">
+      <span id="save-pill" class="status-pill"><span class="status-dot"></span><span id="save-txt">載入中…</span></span>
+      <div class="tabs" role="tablist">
+        <button type="button" data-filter="review" class="active">待審 ({review_count})</button>
+        <button type="button" data-filter="all">全部 ({len(proposals)})</button>
+        <button type="button" data-filter="clear">高信心 ({clear_count})</button>
+        <button type="button" data-filter="done">已審 (<span id="done-cnt">0</span>)</button>
+      </div>
+      <div class="spacer"></div>
+      <button type="button" id="accept-clear" class="act-btn pri">一鍵採納高信心 ({clear_count})</button>
+      <button type="button" id="undo-btn" class="act-btn" disabled>復原 (u)</button>
+      <button type="button" id="theme-btn" class="act-btn" title="切換深淺色">☀ / 🌙</button>
+    </div>
+    <div class="prog-track"><div id="prog-fill" class="prog-fill"></div></div>
+    <div class="keys-hint">
+      <span>j / k 切換書目</span>
+      <span>1楷 2行 3草 4隸 5篆 6宋明 7黑 8混</span>
+      <span>0 略過 · u 復原</span>
+    </div>
+  </div>
+  <div id="cards">{"".join(cards)}</div>
+  <div id="empty" class="empty-msg" hidden>此篩選分類目前沒有待處理的書目。</div>
 </div>
 <script>
 const MODEL = {json.dumps(checkpoint_name)};
 const SHA = {json.dumps(checkpoint_sha256)};
 const TODAY = {json.dumps(today)};
-function refresh() {{
-  const n = document.querySelectorAll('.doc .btns button.on').length;
-  document.querySelector('#cnt').textContent = `${{n}} / ${{document.querySelectorAll('.doc').length}} selected`;
+const KEY_MAP = {{'1':'regular','2':'running','3':'cursive','4':'clerical','5':'seal','6':'ming','7':'gothic','8':'mixed','0':'','s':''}};
+const docs = Array.from(document.querySelectorAll('.doc'));
+const state = new Map();
+const historyStack = [];
+let activeFilter = {json.dumps("review" if review_count > 0 else "all")};
+let focusedDoc = null;
+let serverOnline = false;
+
+function applyTheme(t) {{
+  document.documentElement.dataset.theme = t;
+  localStorage.setItem('glyph-style-theme', t);
 }}
+const savedTheme = localStorage.getItem('glyph-style-theme') || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+applyTheme(savedTheme);
+document.querySelector('#theme-btn').addEventListener('click', () => {{
+  applyTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark');
+}});
+
+function setSavePill(mode, text) {{
+  const pill = document.querySelector('#save-pill');
+  pill.className = 'status-pill' + (mode ? ' ' + mode : '');
+  document.querySelector('#save-txt').textContent = text;
+}}
+
+function renderDoc(el) {{
+  const pick = state.get(el.dataset.doc) || '';
+  el.classList.toggle('decided', Boolean(pick));
+  for (const b of el.querySelectorAll('.btns button')) {{
+    b.classList.toggle('on', Boolean(pick) && b.dataset.pick === pick);
+  }}
+  el.querySelector('.saved-tag').textContent = pick ? `✓ ${{pick}}` : '';
+}}
+
+function visibleDocs() {{
+  return docs.filter(el => !el.hidden);
+}}
+
+function setFocus(el, scroll = false) {{
+  if (focusedDoc) focusedDoc.classList.remove('focused');
+  focusedDoc = el;
+  if (focusedDoc) {{
+    focusedDoc.classList.add('focused');
+    if (scroll) focusedDoc.scrollIntoView({{block: 'nearest', behavior: 'smooth'}});
+  }}
+}}
+
+function applyFilter() {{
+  let shown = 0;
+  for (const el of docs) {{
+    const decided = state.has(el.dataset.doc);
+    const isClear = el.dataset.clear === '1';
+    let show = true;
+    if (activeFilter === 'review') show = !isClear && !decided;
+    else if (activeFilter === 'clear') show = isClear;
+    else if (activeFilter === 'done') show = decided;
+    el.hidden = !show;
+    if (show) shown++;
+  }}
+  document.querySelector('#empty').hidden = shown > 0;
+  for (const t of document.querySelectorAll('.tabs button')) {{
+    t.classList.toggle('active', t.dataset.filter === activeFilter);
+  }}
+  const vis = visibleDocs();
+  if (!focusedDoc || focusedDoc.hidden) setFocus(vis[0] || null, false);
+}}
+
+function refreshCounts() {{
+  const n = state.size;
+  document.querySelector('#done-cnt').textContent = String(n);
+  document.querySelector('#prog-fill').style.width = `${{docs.length ? (n / docs.length) * 100 : 0}}%`;
+  document.querySelector('#undo-btn').disabled = historyStack.length === 0;
+  if (serverOnline) setSavePill('', `已自動儲存 ${{n}} / ${{docs.length}} 筆`);
+}}
+
+async function persistItems(items) {{
+  if (!serverOnline) return;
+  setSavePill('saving', '儲存中…');
+  try {{
+    const res = await fetch('/api/decision', {{
+      method: 'POST',
+      headers: {{'Content-Type': 'application/json'}},
+      body: JSON.stringify({{items}}),
+    }});
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    refreshCounts();
+  }} catch {{
+    serverOnline = false;
+    setSavePill('offline', '離線模式（請以 --serve-dir 啟動）');
+  }}
+}}
+
+async function pickStyle(el, style, {{advance = false, recordUndo = true}} = {{}}) {{
+  const docId = el.dataset.doc;
+  const prev = state.get(docId) || '';
+  if (recordUndo) historyStack.push({{el, prev}});
+  if (style) state.set(docId, style);
+  else state.delete(docId);
+  renderDoc(el);
+  refreshCounts();
+  await persistItems([{{
+    doc: docId,
+    style,
+    crops: Number(el.dataset.crops || 0),
+    suggested: el.dataset.style,
+    model: MODEL,
+    sha: SHA,
+    reviewed: TODAY,
+  }}]);
+  if (advance) {{
+    const vis = visibleDocs();
+    const curIdx = vis.indexOf(el);
+    applyFilter();
+    const nextVis = visibleDocs();
+    const nextEl = nextVis[Math.min(Math.max(curIdx, 0), nextVis.length - 1)] || null;
+    setFocus(nextEl, true);
+  }}
+}}
+
 document.addEventListener('click', async e => {{
-  const b = e.target.closest('.doc .btns button');
-  if (b) {{
-    for (const x of b.parentElement.querySelectorAll('button')) x.classList.remove('on');
-    if (b.dataset.pick) b.classList.add('on');
-    refresh();
+  const tab = e.target.closest('.tabs button');
+  if (tab) {{
+    activeFilter = tab.dataset.filter;
+    applyFilter();
+    return;
+  }}
+  const btn = e.target.closest('.doc .btns button');
+  if (btn) {{
+    const card = btn.closest('.doc');
+    setFocus(card, false);
+    await pickStyle(card, btn.dataset.pick, {{advance: activeFilter === 'review'}});
     return;
   }}
   if (e.target.id === 'accept-clear') {{
-    for (const d of document.querySelectorAll('.doc[data-clear="1"]')) {{
-      for (const x of d.querySelectorAll('.btns button')) x.classList.toggle('on', x.dataset.pick === d.dataset.style);
+    const items = [];
+    for (const el of docs) {{
+      if (el.dataset.clear !== '1' || state.has(el.dataset.doc)) continue;
+      const st = el.dataset.style;
+      state.set(el.dataset.doc, st);
+      renderDoc(el);
+      items.push({{doc: el.dataset.doc, style: st, crops: Number(el.dataset.crops || 0), suggested: st, model: MODEL, sha: SHA, reviewed: TODAY}});
     }}
-    refresh();
+    refreshCounts();
+    applyFilter();
+    if (items.length) await persistItems(items);
+    return;
   }}
-  if (e.target.id === 'copy-yaml') {{
-    const lines = [];
-    for (const d of document.querySelectorAll('.doc')) {{
-      const on = d.querySelector('.btns button.on');
-      if (!on || !on.dataset.pick) continue;
-      lines.push(
-        `  ${{JSON.stringify(d.dataset.doc)}}:`,
-        `    style: ${{on.dataset.pick}}`,
-        `    evidence:`,
-        `      - source: reviewer`,
-        `        reviewed: ${{TODAY}}`,
-        `        note: "confirmed from glyph-style batch contact sheet"`,
-        `      - source: style-teacher`,
-        `        checkpoint_sha256: ${{SHA}}`,
-        `        model: ${{JSON.stringify(MODEL)}}`,
-        `        crops: ${{d.dataset.crops}}`,
-        `        suggested: ${{d.dataset.style}}`
-      );
-    }}
-    const out = document.querySelector('#out');
-    out.value = lines.join('\\n') + (lines.length ? '\\n' : '');
-    out.hidden = false;
-    try {{ await navigator.clipboard.writeText(out.value); }} catch {{}}
+  if (e.target.id === 'undo-btn' && historyStack.length) {{
+    const last = historyStack.pop();
+    await pickStyle(last.el, last.prev, {{advance: false, recordUndo: false}});
+    applyFilter();
+    setFocus(last.el, true);
   }}
 }});
-refresh();
+
+document.addEventListener('keydown', async e => {{
+  if (e.metaKey || e.ctrlKey || e.altKey || e.target.matches('input,textarea,select')) return;
+  const k = e.key.toLowerCase();
+  if (k === 'j' || e.key === 'ArrowDown') {{
+    e.preventDefault();
+    const vis = visibleDocs();
+    const idx = focusedDoc ? vis.indexOf(focusedDoc) : -1;
+    setFocus(vis[Math.min(vis.length - 1, idx + 1)] || null, true);
+  }} else if (k === 'k' || e.key === 'ArrowUp') {{
+    e.preventDefault();
+    const vis = visibleDocs();
+    const idx = focusedDoc ? vis.indexOf(focusedDoc) : 1;
+    setFocus(vis[Math.max(0, idx - 1)] || null, true);
+  }} else if (k === 'u' && historyStack.length) {{
+    e.preventDefault();
+    const last = historyStack.pop();
+    await pickStyle(last.el, last.prev, {{advance: false, recordUndo: false}});
+    applyFilter();
+    setFocus(last.el, true);
+  }} else if (Object.prototype.hasOwnProperty.call(KEY_MAP, k) && focusedDoc) {{
+    e.preventDefault();
+    await pickStyle(focusedDoc, KEY_MAP[k], {{advance: true}});
+  }}
+}});
+
+async function init() {{
+  try {{
+    const res = await fetch('/api/decisions');
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const data = await res.json();
+    serverOnline = true;
+    for (const [docId, style] of Object.entries(data.decisions || {{}})) {{
+      if (style) state.set(docId, style);
+    }}
+    for (const el of docs) renderDoc(el);
+    refreshCounts();
+  }} catch {{
+    serverOnline = false;
+    setSavePill('offline', '離線檢視（請以 --serve-dir 啟動以自動儲存）');
+  }}
+  applyFilter();
+}}
+init();
 </script></html>"""
 
 
@@ -292,12 +714,16 @@ def _load_live_unassessed(atlas_root: Path) -> tuple[dict[str, int], set[str]]:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--atlas-root", type=Path, required=True)
-    parser.add_argument("--model", type=Path, required=True, help="Path to glyph-style .pt or .onnx")
+    parser.add_argument("--serve-dir", type=Path, help="Serve an existing output directory with live auto-save")
+    parser.add_argument("--serve", action="store_true", help="Start the auto-save review server after generating")
+    parser.add_argument("--host", default="0.0.0.0")
+    parser.add_argument("--port", type=int, default=8791)
+    parser.add_argument("--atlas-root", type=Path)
+    parser.add_argument("--model", type=Path, help="Path to glyph-style .pt or .onnx")
     parser.add_argument("--corpora", nargs="*", default=[], help="Corpus folder names under work/")
     parser.add_argument("--all-corpora", action="store_true", help="Scan all corpora under work/")
     parser.add_argument("--live-only", action="store_true", help="Only score books with live unassessed crops in atlas.sqlite")
-    parser.add_argument("--out", type=Path, required=True, help="Output directory")
+    parser.add_argument("--out", type=Path, help="Output directory")
     parser.add_argument("--per-doc", type=int, default=16, help="Clean crops sampled per document")
     parser.add_argument("--pages-per-doc", type=int, default=3, help="Spread-out pages opened per document")
     parser.add_argument("--max-docs", type=int, default=200, help="Max unassessed documents total (0 = unlimited)")
@@ -305,6 +731,19 @@ def main() -> None:
     parser.add_argument("--clear-conf", type=float, default=0.75)
     parser.add_argument("--device", default="auto")
     args = parser.parse_args()
+
+    if args.serve_dir is not None:
+        serve_book_review(args.serve_dir, host=args.host, port=args.port)
+        return
+    if args.atlas_root is None or args.model is None or args.out is None:
+        parser.error("--atlas-root, --model, and --out are required unless --serve-dir is used")
+
+    import pyarrow.parquet as pq
+    import yaml
+    from PIL import Image as PilImage
+
+    from glyph_style.model import StyleClassifier
+    from glyph_style.taxonomy import default_taxonomy
 
     atlas_root = args.atlas_root.resolve()
     confirmed = yaml.safe_load(
@@ -423,7 +862,7 @@ def main() -> None:
                             for opened in page_cache.values():
                                 opened.close()
                             page_cache.clear()
-                        page_cache[url] = Image.open(page_path)
+                        page_cache[url] = PilImage.open(page_path)
                         page_cache[url].load()
                     except OSError:
                         continue
@@ -493,6 +932,8 @@ def main() -> None:
             indent=2,
         )
     )
+    if args.serve:
+        serve_book_review(args.out, host=args.host, port=args.port)
 
 
 if __name__ == "__main__":
