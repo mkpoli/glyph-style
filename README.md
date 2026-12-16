@@ -1,8 +1,12 @@
 # glyph-style
 
-Classify CJK script and typeface styles (書體) from single-character crops, with an open hierarchical taxonomy, leak-free benchmarks, and a self-contained crop-level annotation tool.
+![Glyph Style Bench](docs/assets/social-preview.png)
 
-Originated from the prototype script-style teacher in [Glyph Atlas](https://github.com/mkpoli/glyph-atlas) (`models/style/`), separated here so the taxonomy, benchmarks, annotations, and open-weight models can be developed and shared independently.
+Classify CJK script and typeface styles (書體) from single-character crops, with an open hierarchical taxonomy, book-disjoint historical benchmarks, auto-saving review tools, and open ONNX weights.
+
+- **Benchmark (`glyph-style-bench-v2`):** [13,365 open-licence Kanji crops across 570 book/font-disjoint groups](https://github.com/mkpoli/glyph-style/releases/tag/bench-v2) ([protocol](benchmarks/PROTOCOL.md) · [results](benchmarks/RESULTS.md))
+- **Open weights (`v0.6.0`):** [Calibrated ConvNeXt-Tiny ONNX + model card](https://github.com/mkpoli/glyph-style/releases/tag/v0.6.0) (79.0% acc / 0.773 macro-F1 / 1.30% far-error on `bench-v2` test)
+- **Live deployment:** Powers style filtering across 3.25M+ historical crops on [Glyph Atlas](https://glyphatlas.org) (`mkpoli/glyph-atlas`)
 
 ## Taxonomy
 
