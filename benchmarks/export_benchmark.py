@@ -59,7 +59,32 @@ OPEN_CORPUS_LICENSES: dict[str, str] = {
     "yunhui-ncl": "Public Domain",
     "yunhui-zhsy": "Public Domain",
     "wuyin-jiyun-jin": "Public Domain",
+    "wuyin-jiyun-ming": "Public Domain",
+    "wuyin-jiyun-yuan": "Public Domain",
+    "jiyun-qing": "Public Domain",
     "yayu-zilanguan": "Public Domain",
+    "kangxi-zidian-wul": "Public Domain (Waseda University Library)",
+    "kangxi-zidian-nlk": "Public Domain (National Library of Korea)",
+    "kangxi-zidian-nlk2": "Public Domain (National Library of Korea)",
+    "leipian-naj": "Public Domain (National Archives of Japan)",
+    "leipian-zhsy": "Public Domain",
+    "leipian-guangxu": "Public Domain",
+    "leipian-qing": "Public Domain",
+    "yupian-yuan": "Public Domain",
+    "yupian-zecuntang-v2": "Public Domain",
+    "yupian-jin": "Public Domain",
+    "yupian-ncl-yuansha": "Public Domain (National Central Library)",
+    "yupian-ming": "Public Domain",
+    "yupian-quanbu": "Public Domain",
+    "zihui-edo": "Public Domain",
+    "zhengzitong-hyl": "Public Domain (Harvard-Yenching Library)",
+    "hongwu-zhengyun-commons": "Public Domain (Wikimedia Commons)",
+    "npm-hanshitie": "Public Domain (National Palace Museum)",
+    "npm-jiuchenggong": "Public Domain (National Palace Museum)",
+    "npm-jizhi-wengao": "Public Domain (National Palace Museum)",
+    "npm-kuaixue-shiqing": "Public Domain (National Palace Museum)",
+    "npm-shupu": "Public Domain (National Palace Museum)",
+    "npm-zixutie": "Public Domain (National Palace Museum)",
 }
 
 TARGET_STYLES = frozenset({"regular", "running", "cursive", "clerical", "seal", "ming", "gothic", "fangsong"})
@@ -146,8 +171,14 @@ def main() -> None:
     parser.add_argument("--per-doc", type=int, default=24, help="Max clean Han crops per confirmed book")
     parser.add_argument("--max-edge", type=int, default=224, help="Max crop edge in px")
     parser.add_argument("--include-seed", type=Path, action="append", default=[], help="Extra local seed dirs (e.g. benchmarks/open-fonts-v0)")
+    parser.add_argument("--overrides", type=Path, help="Optional overrides.json from reeval_bench.py to apply crop-level corrections & exclusions")
     parser.add_argument("--tarball", type=Path, help="Optional .tar.gz archive output path")
     args = parser.parse_args()
+
+    overrides: dict[str, str] = {}
+    if args.overrides and args.overrides.is_file():
+        ov_payload = json.loads(args.overrides.read_text(encoding="utf-8"))
+        overrides = dict(ov_payload.get("overrides") or {})
 
     import pyarrow.parquet as pq
     import yaml
@@ -294,7 +325,27 @@ def main() -> None:
                 }
             )
 
-    # 3. Assign strict group-disjoint splits
+    # 3. Apply crop-level human overrides (corrections & bad-crop exclusions)
+    applied_changes = 0
+    applied_exclusions = 0
+    if overrides:
+        filtered_records: list[dict] = []
+        for rec in records:
+            cid = rec["id"]
+            if cid in overrides:
+                lbl = overrides[cid]
+                if lbl == "exclude":
+                    applied_exclusions += 1
+                    continue
+                if lbl in TARGET_STYLES:
+                    if lbl != rec["style"]:
+                        applied_changes += 1
+                    rec["style"] = lbl
+                    rec["reviewed"] = "crop-verified"
+            filtered_records.append(rec)
+        records = filtered_records
+
+    # 4. Assign strict group-disjoint splits
     groups_by_style: dict[str, list[str]] = defaultdict(list)
     for rec in records:
         groups_by_style[rec["style"]].append(rec["group_id"])
@@ -313,6 +364,8 @@ def main() -> None:
         "name": args.name,
         "total": len(records),
         "groups": len(split_map),
+        "crop_verified_changes": applied_changes,
+        "crop_verified_exclusions": applied_exclusions,
         "by_split": dict(by_split),
         "by_class_split": {k: dict(v) for k, v in sorted(by_class_split.items())},
     }
