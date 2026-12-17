@@ -1,15 +1,18 @@
 #!/usr/bin/env python3
-"""Build an interactive 2D latent-space glyph explorer from a glyph-style checkpoint and benchmark."""
+"""Build a fast, large-scale 2D latent-space glyph explorer from glyph-style + Glyph Atlas."""
 from __future__ import annotations
 
 import argparse
 import json
 import math
+import random
+import sys
 import time
+from collections import defaultdict
 from pathlib import Path
 
 import numpy as np
-from PIL import Image, ImageOps
+from PIL import Image
 
 
 def _fit_tile(img: Image.Image, tile_size: int) -> Image.Image:
@@ -27,22 +30,184 @@ def _fit_tile(img: Image.Image, tile_size: int) -> Image.Image:
     return canvas
 
 
+def _is_han_unicode(u: str | None) -> bool:
+    if not u:
+        return False
+    s = str(u).strip()
+    if s.startswith("U+") or s.startswith("u+"):
+        try:
+            cp = int(s[2:], 16)
+        except ValueError:
+            return False
+    elif len(s) == 1:
+        cp = ord(s)
+    else:
+        return False
+    return (
+        0x3400 <= cp <= 0x4DBF
+        or 0x4E00 <= cp <= 0x9FFF
+        or 0xF900 <= cp <= 0xFAFF
+        or 0x20000 <= cp <= 0x3FFFF
+    )
+
+
+def _norm_han(u: str | None) -> str:
+    if not u:
+        return ""
+    s = str(u).strip()
+    if s.startswith(("U+", "u+")):
+        return "U+" + s[2:].upper()
+    if len(s) == 1:
+        return f"U+{ord(s):04X}"
+    return s
+
+
+def _gather_atlas_samples(
+    atlas_root: Path,
+    valid_styles: set[str],
+    *,
+    per_doc: int,
+    max_extra: int,
+    seed: int = 42,
+) -> list[dict]:
+    """Sample balanced, Hanzi-only crops across confirmed books in Glyph Atlas work/."""
+    import pyarrow.parquet as pq
+    import yaml
+
+    # Reuse image index loader from batch_predict_atlas
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from batch_predict_atlas import find_cached_page, load_image_index
+
+    confirmed = yaml.safe_load(
+        (atlas_root / "data/vocab/document-styles.yaml").read_text(encoding="utf-8")
+    )["documents"]
+    image_index = load_image_index(atlas_root)
+    rng = random.Random(seed)
+
+    # Group confirmed docs by style so we can balance if needed
+    doc_style = {k: v.get("style") for k, v in confirmed.items() if v.get("style") in valid_styles}
+    corpora = sorted(p.parent.name for p in (atlas_root / "work").glob("*/units.parquet"))
+
+    by_doc: dict[str, list[dict]] = defaultdict(list)
+    seen_docs: set[str] = set()
+
+    for corpus_name in corpora:
+        units_path = atlas_root / "work" / corpus_name / "units.parquet"
+        pages_path = atlas_root / "work" / corpus_name / "pages.parquet"
+        if not pages_path.is_file():
+            continue
+        p_schema = set(pq.read_schema(pages_path).names)
+        if not {"id", "document_id", "image"}.issubset(p_schema):
+            continue
+        ptab = pq.read_table(pages_path, columns=["id", "document_id", "image"]).to_pylist()
+        doc_pages: dict[str, list[tuple[str, Path]]] = defaultdict(list)
+        for r in ptab:
+            doc = r["document_id"]
+            if doc not in doc_style or doc in seen_docs:
+                continue
+            sha = image_index.get(r["image"])
+            if not sha:
+                continue
+            img_p = find_cached_page(atlas_root, sha)
+            if img_p is not None:
+                doc_pages[doc].append((r["id"], img_p))
+        # Pick up to 3 spread-out pages per doc so page decoding stays super fast
+        page_info: dict[str, tuple[str, Path]] = {}
+        for doc, plist in doc_pages.items():
+            if len(plist) > 3:
+                idxs = [len(plist) // 4, len(plist) // 2, (3 * len(plist)) // 4]
+                chosen = [plist[i] for i in idxs]
+            else:
+                chosen = plist
+            for pid, img_p in chosen:
+                page_info[pid] = (doc, img_p)
+        if not page_info:
+            continue
+
+        u_schema = set(pq.read_schema(units_path).names)
+        if not {"page_id", "box"}.issubset(u_schema):
+            continue
+        cols = ["page_id", "box"]
+        has_uni = "unicode" in u_schema
+        if has_uni:
+            cols.append("unicode")
+        utab = pq.read_table(units_path, columns=cols)
+        page_col = utab["page_id"].to_pylist()
+        box_col = utab["box"].to_pylist()
+        uni_col = utab["unicode"].to_pylist() if has_uni else [None] * len(page_col)
+
+        doc_cands: dict[str, list[tuple[Path, list[int], str]]] = defaultdict(list)
+        for pid, box, uni in zip(page_col, box_col, uni_col):
+            info = page_info.get(pid)
+            if info is None or not isinstance(box, dict):
+                continue
+            if has_uni and not _is_han_unicode(uni):
+                continue
+            x0, y0, bw, bh = box.get("x", 0), box.get("y", 0), box.get("w", 0), box.get("h", 0)
+            if bw < 16 or bh < 16 or bw > 400 or bh > 400:
+                continue
+            ratio = bw / max(bh, 1e-3)
+            if ratio < 0.45 or ratio > 2.2:
+                continue
+            doc, img_p = info
+            doc_cands[doc].append((img_p, [int(x0), int(y0), int(x0 + bw), int(y0 + bh)], _norm_han(uni)))
+
+        for doc, cands in doc_cands.items():
+            if not cands:
+                continue
+            seen_docs.add(doc)
+            # Spread across the book's candidates deterministically
+            if len(cands) > per_doc:
+                step = len(cands) / per_doc
+                picked = [cands[int(i * step)] for i in range(per_doc)]
+            else:
+                picked = cands
+            st = doc_style[doc]
+            for img_p, bbox, han in picked:
+                by_doc[doc].append(
+                    {
+                        "kind": "atlas",
+                        "page_path": str(img_p),
+                        "bbox": bbox,
+                        "style": st,
+                        "group_id": doc,
+                        "source": f"glyph-atlas/{corpus_name}",
+                        "han": han,
+                        "split": "atlas",
+                    }
+                )
+
+    all_extra: list[dict] = []
+    # Sort by page_path so page opens are cached sequentially during cropping
+    doc_keys = list(by_doc.keys())
+    rng.shuffle(doc_keys)
+    for d in doc_keys:
+        all_extra.extend(by_doc[d])
+        if len(all_extra) >= max_extra:
+            break
+    return all_extra[:max_extra]
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bench-dir", type=Path, required=True)
     parser.add_argument("--model", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--batch-size", type=int, default=128)
-    parser.add_argument("--tile-size", type=int, default=64)
-    parser.add_argument("--sheet-cols", type=int, default=32)
+    parser.add_argument("--atlas-root", type=Path, default=None, help="Optional Glyph Atlas root to sample extra crops")
+    parser.add_argument("--extra-per-doc", type=int, default=36)
+    parser.add_argument("--max-extra", type=int, default=38000)
+    parser.add_argument("--batch-size", type=int, default=160)
+    parser.add_argument("--tile-size", type=int, default=48)
+    parser.add_argument("--sheet-cols", type=int, default=42)
     parser.add_argument("--n-neighbors", type=int, default=30)
-    parser.add_argument("--min-dist", type=float, default=0.14)
+    parser.add_argument("--min-dist", type=float, default=0.22)
     parser.add_argument("--device", default="auto")
     args = parser.parse_args()
 
     t0 = time.perf_counter()
     import torch
     import umap
+    from sklearn.decomposition import PCA
 
     from glyph_style.model import StyleClassifier, _softmax
     from glyph_style.preprocess import prepare, tensor
@@ -51,110 +216,175 @@ def main() -> None:
     out_dir = args.out.resolve()
     sheets_dir = out_dir / "sheets"
     sheets_dir.mkdir(parents=True, exist_ok=True)
-
-    rows: list[dict] = []
-    with (bench_dir / "manifest.jsonl").open(encoding="utf-8") as fh:
-        for line in fh:
-            line = line.strip()
-            if line:
-                rows.append(json.loads(line))
-    n = len(rows)
-    print(f"Loaded {n:,} manifest rows from {bench_dir.name}", flush=True)
+    for old in sheets_dir.glob("sheet_*.webp"):
+        old.unlink()
 
     clf = StyleClassifier(args.model, device=args.device)
     assert clf.backend == "torch", "PyTorch checkpoint (.pt) required for penultimate feature extraction"
     classes = list(clf.classes)
     class_to_idx = {c: i for i, c in enumerate(classes)}
-    splits = ["train", "val", "test"]
+    splits = ["train", "val", "test", "atlas"]
     split_to_idx = {s: i for i, s in enumerate(splits)}
 
-    embeddings: list[np.ndarray] = []
-    all_logits: list[np.ndarray] = []
+    items: list[dict] = []
+    with (bench_dir / "manifest.jsonl").open(encoding="utf-8") as fh:
+        for line in fh:
+            line = line.strip()
+            if not line:
+                continue
+            r = json.loads(line)
+            items.append(
+                {
+                    "kind": "bench",
+                    "img_path": str(bench_dir / r["image"]),
+                    "style": r["style"],
+                    "group_id": str(r.get("group_id") or ""),
+                    "source": str(r.get("source") or ""),
+                    "han": _norm_han(r.get("han")),
+                    "split": str(r.get("split") or "train"),
+                }
+            )
+    bench_n = len(items)
+    print(f"Loaded {bench_n:,} bench-v2 rows", flush=True)
+
+    if args.atlas_root is not None:
+        extra = _gather_atlas_samples(
+            args.atlas_root.resolve(),
+            set(classes),
+            per_doc=args.extra_per_doc,
+            max_extra=args.max_extra,
+        )
+        print(f"Sampled {len(extra):,} extra crops from Glyph Atlas confirmed books", flush=True)
+        items.extend(extra)
+
+    # Sort atlas items by page_path while extracting so each page image is opened only once!
+    # Keep original order index so we can shuffle deterministically into sprite sheets at the end.
+    n = len(items)
+    print(f"Total crops to embed: {n:,}", flush=True)
+
+    # Group extraction order by page_path for atlas items to avoid reopening huge scan JPEGs
+    order = list(range(n))
+    order.sort(key=lambda idx: (0, "") if items[idx]["kind"] == "bench" else (1, items[idx]["page_path"]))
+
+    # Deterministic shuffled slot assignment so sheet_00..sheet_03 already cover the whole map evenly!
+    rng = random.Random(42)
+    slot_for_item = list(range(n))
+    rng.shuffle(slot_for_item)
 
     tile_size = args.tile_size
     cols = args.sheet_cols
     per_sheet = cols * cols
     num_sheets = math.ceil(n / per_sheet)
     sheet_px = tile_size * cols
-    current_sheet_idx = -1
-    current_sheet: Image.Image | None = None
+    print(
+        f"Extracting {clf.size}px embeddings on {clf._device}; "
+        f"packing {n:,} tiles ({tile_size}px) into {num_sheets} WebP sheets...",
+        flush=True,
+    )
 
-    def flush_sheet(idx: int, img: Image.Image | None) -> None:
-        if img is not None and idx >= 0:
-            p = sheets_dir / f"sheet_{idx:02d}.webp"
-            img.save(p, format="WEBP", quality=84, method=4)
+    # Pre-allocate compact RGB uint8 buffers for sprite sheets (30 * 2016*2016*3 ~ 365 MB RAM, very fast!)
+    sheet_bufs = [np.full((sheet_px, sheet_px, 3), 255, dtype=np.uint8) for _ in range(num_sheets)]
+    emb_mat = np.empty((n, 768), dtype=np.float32)
+    logits_mat = np.empty((n, len(classes)), dtype=np.float32)
 
-    print(f"Extracting {clf.size}px embeddings on {clf._device} and packing {num_sheets} sprite sheets...", flush=True)
+    cached_page_path = ""
+    cached_page_img: Image.Image | None = None
+
     with torch.inference_mode():
         for start in range(0, n, args.batch_size):
-            batch_rows = rows[start : start + args.batch_size]
+            batch_idxs = order[start : start + args.batch_size]
             arrays = []
-            for offset, row in enumerate(batch_rows):
-                gi = start + offset
-                s_idx = gi // per_sheet
-                if s_idx != current_sheet_idx:
-                    flush_sheet(current_sheet_idx, current_sheet)
-                    current_sheet_idx = s_idx
-                    current_sheet = Image.new("RGB", (sheet_px, sheet_px), (255, 255, 255))
-                cell = gi % per_sheet
+            slots = []
+            for idx in batch_idxs:
+                it = items[idx]
+                slot = slot_for_item[idx]
+                slots.append(slot)
+                if it["kind"] == "bench":
+                    with Image.open(it["img_path"]) as im:
+                        crop_img = im.copy()
+                else:
+                    pp = it["page_path"]
+                    if pp != cached_page_path:
+                        if cached_page_img is not None:
+                            cached_page_img.close()
+                        cached_page_img = Image.open(pp).convert("RGB")
+                        cached_page_path = pp
+                    x0, y0, x1, y1 = it["bbox"]
+                    assert cached_page_img is not None
+                    pw, ph = cached_page_img.size
+                    crop_img = cached_page_img.crop((max(0, x0), max(0, y0), min(pw, x1), min(ph, y1)))
+
+                tile = _fit_tile(crop_img, tile_size)
+                s_idx = slot // per_sheet
+                cell = slot % per_sheet
                 cx = (cell % cols) * tile_size
                 cy = (cell // cols) * tile_size
+                sheet_bufs[s_idx][cy : cy + tile_size, cx : cx + tile_size] = np.asarray(tile, dtype=np.uint8)
 
-                with Image.open(bench_dir / row["image"]) as im:
-                    im_copy = im.copy()
-                assert current_sheet is not None
-                current_sheet.paste(_fit_tile(im_copy, tile_size), (cx, cy))
                 arrays.append(
                     tensor(
-                        prepare(im_copy, size=clf.size, mode=clf.prepare_mode),
+                        prepare(crop_img, size=clf.size, mode=clf.prepare_mode),
                         mean=clf.mean,
                         std=clf.std,
                     )
                 )
 
             x = torch.as_tensor(np.stack(arrays, axis=0), device=clf._device)
-            feats = clf._model.forward_features(x)
-            emb = clf._model.forward_head(feats, pre_logits=True)
-            logits = clf._model.head.fc(emb) if hasattr(clf._model.head, "fc") else clf._model.forward_head(feats)
-            embeddings.append(emb.float().cpu().numpy())
-            all_logits.append(logits.float().cpu().numpy())
-            if (start // args.batch_size) % 20 == 0:
+            with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=str(clf._device).startswith("cuda")):
+                feats = clf._model.forward_features(x)
+                emb = clf._model.forward_head(feats, pre_logits=True)
+                logits = clf._model.head.fc(emb) if hasattr(clf._model.head, "fc") else clf._model.forward_head(feats)
+            emb_np = emb.float().cpu().numpy()
+            log_np = logits.float().cpu().numpy()
+            for j, slot in enumerate(slots):
+                emb_mat[slot] = emb_np[j]
+                logits_mat[slot] = log_np[j]
+
+            if (start // args.batch_size) % 25 == 0:
                 print(f"  {min(start + args.batch_size, n):,}/{n:,} ({time.perf_counter() - t0:.1f}s)", flush=True)
 
-    flush_sheet(current_sheet_idx, current_sheet)
+    if cached_page_img is not None:
+        cached_page_img.close()
 
-    emb_mat = np.concatenate(embeddings, axis=0)
-    logits_mat = np.concatenate(all_logits, axis=0)
+    print(f"Saving {num_sheets} WebP sprite sheets...", flush=True)
+    for s_idx, buf in enumerate(sheet_bufs):
+        Image.fromarray(buf).save(sheets_dir / f"sheet_{s_idx:02d}.webp", format="WEBP", quality=82, method=4)
+    del sheet_bufs
+
+    # Reorder items into slot order so point index == sprite slot index
+    slot_items: list[dict | None] = [None] * n
+    for idx, slot in enumerate(slot_for_item):
+        slot_items[slot] = items[idx]
+
     probs_mat = _softmax(logits_mat / clf.temperature)
     pred_idx = probs_mat.argmax(axis=1)
     pred_conf = probs_mat.max(axis=1)
 
-    # L2 normalize for cosine UMAP
     norms = np.linalg.norm(emb_mat, axis=1, keepdims=True)
     emb_norm = emb_mat / np.maximum(norms, 1e-8)
 
-    print(f"Running UMAP on {emb_norm.shape} (n_neighbors={args.n_neighbors}, min_dist={args.min_dist})...", flush=True)
+    print(f"Running PCA(64) + UMAP on {emb_norm.shape}...", flush=True)
     t_umap = time.perf_counter()
+    emb_pca = PCA(n_components=64, random_state=42).fit_transform(emb_norm).astype(np.float32)
     reducer = umap.UMAP(
         n_neighbors=args.n_neighbors,
         min_dist=args.min_dist,
         metric="cosine",
-        random_state=42,
-        n_epochs=250,
+        n_jobs=-1,
+        n_epochs=220,
     )
-    xy = reducer.fit_transform(emb_norm).astype(np.float32)
+    xy = reducer.fit_transform(emb_pca).astype(np.float32)
     print(f"UMAP done in {time.perf_counter() - t_umap:.1f}s", flush=True)
 
-    # Normalize to [0.04, 0.96] preserving aspect ratio
-    min_x, max_x = float(xy[:, 0].min()), float(xy[:, 0].max())
-    min_y, max_y = float(xy[:, 1].min()), float(xy[:, 1].max())
-    span = max(max_x - min_x, max_y - min_y, 1e-6)
-    cx_mid = 0.5 * (min_x + max_x)
-    cy_mid = 0.5 * (min_y + max_y)
-    nx = 0.5 + (xy[:, 0] - cx_mid) / span * 0.92
-    ny = 0.5 + (xy[:, 1] - cy_mid) / span * 0.92
+    # Robust 0.2-99.8% span normalization (so single stray outliers don't crush the map)
+    p0x, p1x = np.percentile(xy[:, 0], [0.2, 99.8])
+    p0y, p1y = np.percentile(xy[:, 1], [0.2, 99.8])
+    span = max(float(p1x - p0x), float(p1y - p0y), 1e-6)
+    cx_mid = 0.5 * float(p0x + p1x)
+    cy_mid = 0.5 * float(p0y + p1y)
+    nx = np.clip(0.5 + (xy[:, 0] - cx_mid) / span * 0.90, 0.01, 0.99)
+    ny = np.clip(0.5 + (xy[:, 1] - cy_mid) / span * 0.90, 0.01, 0.99)
 
-    # Build compact metadata
     groups: list[str] = []
     group_map: dict[str, int] = {}
     sources: list[str] = []
@@ -162,25 +392,32 @@ def main() -> None:
     points = []
     style_coords: dict[int, list[tuple[float, float]]] = {i: [] for i in range(len(classes))}
 
-    for i, row in enumerate(rows):
-        g = str(row.get("group_id") or "")
+    test_total = 0
+    test_correct = 0
+    for slot in range(n):
+        row = slot_items[slot]
+        assert row is not None
+        g = row["group_id"]
         if g not in group_map:
             group_map[g] = len(groups)
             groups.append(g)
-        src = str(row.get("source") or "")
+        src = row["source"]
         if src not in source_map:
             source_map[src] = len(sources)
             sources.append(src)
         t_idx = class_to_idx.get(row["style"], -1)
-        p_idx = int(pred_idx[i])
-        conf_int = int(round(float(pred_conf[i]) * 1000))
-        sp_idx = split_to_idx.get(row.get("split", "train"), 0)
-        han = str(row.get("han") or "")
-        x_val = round(float(nx[i]), 5)
-        y_val = round(float(ny[i]), 5)
+        p_idx = int(pred_idx[slot])
+        conf_int = int(round(float(pred_conf[slot]) * 1000))
+        sp_idx = split_to_idx.get(row["split"], 0)
+        if row["split"] == "test":
+            test_total += 1
+            if t_idx == p_idx:
+                test_correct += 1
+        x_val = round(float(nx[slot]), 5)
+        y_val = round(float(ny[slot]), 5)
         if t_idx >= 0:
             style_coords[t_idx].append((x_val, y_val))
-        points.append([x_val, y_val, t_idx, p_idx, conf_int, sp_idx, han, group_map[g], source_map[src]])
+        points.append([x_val, y_val, t_idx, p_idx, conf_int, sp_idx, row["han"], group_map[g], source_map[src]])
 
     centroids = []
     for i, cls in enumerate(classes):
@@ -188,20 +425,14 @@ def main() -> None:
         if pts:
             xs = sorted(p[0] for p in pts)
             ys = sorted(p[1] for p in pts)
-            # Median is much cleaner than mean for UMAP cluster label placement
-            mx = xs[len(xs) // 2]
-            my = ys[len(ys) // 2]
-            centroids.append({"style": cls, "x": round(mx, 4), "y": round(my, 4), "count": len(pts)})
-
-    test_total = sum(1 for r in rows if r.get("split") == "test")
-    test_correct = sum(
-        1 for i, r in enumerate(rows) if r.get("split") == "test" and class_to_idx.get(r["style"], -1) == int(pred_idx[i])
-    )
+            centroids.append(
+                {"style": cls, "x": round(xs[len(xs) // 2], 4), "y": round(ys[len(ys) // 2], 4), "count": len(pts)}
+            )
 
     payload = {
         "meta": {
             "model": f"glyph-style/{args.model.parent.name}",
-            "dataset": bench_dir.name,
+            "dataset": f"{bench_dir.name} + Glyph Atlas ({len(groups):,} books/fonts)",
             "count": n,
             "embed_dim": int(emb_mat.shape[1]),
             "temperature": round(float(clf.temperature), 4),
@@ -222,8 +453,8 @@ def main() -> None:
     total_sheet_mb = sum(p.stat().st_size for p in sheets_dir.glob("*.webp")) / 1e6
     data_mb = (out_dir / "data.json").stat().st_size / 1e6
     print(
-        f"Done in {time.perf_counter() - t0:.1f}s! data.json={data_mb:.2f} MB, "
-        f"{num_sheets} sheets={total_sheet_mb:.2f} MB, test_acc={100*test_correct/max(test_total,1):.1f}%",
+        f"Done in {time.perf_counter() - t0:.1f}s! count={n:,}, books={len(groups):,}, "
+        f"data.json={data_mb:.2f} MB, {num_sheets} sheets={total_sheet_mb:.2f} MB",
         flush=True,
     )
 
