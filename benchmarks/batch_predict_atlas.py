@@ -538,7 +538,7 @@ function setFocus(el, scroll = false) {{
   focusedDoc = el;
   if (focusedDoc) {{
     focusedDoc.classList.add('focused');
-    if (scroll) focusedDoc.scrollIntoView({{block: 'nearest', behavior: 'smooth'}});
+    if (scroll) focusedDoc.scrollIntoView({{block: 'center', behavior: 'smooth'}});
   }}
 }}
 
@@ -618,8 +618,11 @@ async function pickStyle(el, style, {{advance = false, recordUndo = true}} = {{}
     const curIdx = vis.indexOf(el);
     applyFilter();
     const nextVis = visibleDocs();
-    const nextEl = nextVis[Math.min(Math.max(curIdx, 0), nextVis.length - 1)] || null;
-    setFocus(nextEl, true);
+    const stillIdx = nextVis.indexOf(el);
+    const nextIdx = stillIdx >= 0
+      ? Math.min(stillIdx + 1, nextVis.length - 1)
+      : Math.min(Math.max(curIdx, 0), nextVis.length - 1);
+    setFocus(nextVis[nextIdx] || null, true);
   }}
 }}
 
@@ -634,7 +637,7 @@ document.addEventListener('click', async e => {{
   if (btn) {{
     const card = btn.closest('.doc');
     setFocus(card, false);
-    await pickStyle(card, btn.dataset.pick, {{advance: activeFilter === 'review'}});
+    await pickStyle(card, btn.dataset.pick, {{advance: activeFilter === 'review' || activeFilter === 'all' || activeFilter === 'clear'}});
     return;
   }}
   if (e.target.id === 'accept-clear') {{
