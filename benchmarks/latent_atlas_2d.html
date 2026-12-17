@@ -1,0 +1,1049 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<script>
+try {
+  document.querySelector('meta[name="color-scheme"]').content = localStorage.getItem('color-scheme') ?? 'light dark';
+} catch {}
+</script>
+<title>書體潛在空間圖譜 · glyph-style v0.7.0 Latent Atlas</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --bg: light-dark(#f7f6f1, #0f1116);
+  --surface: light-dark(rgba(255, 255, 255, 0.90), rgba(22, 25, 34, 0.90));
+  --surface-solid: light-dark(#ffffff, #171a23);
+  --surface-2: light-dark(#f1efe8, #202432);
+  --ink: light-dark(#1c1917, #f1f0ea);
+  --muted: light-dark(#6b665e, #9b9aa3);
+  --line: light-dark(rgba(28, 25, 23, 0.12), rgba(255, 255, 255, 0.12));
+  --accent: light-dark(#2563eb, #60a5fa);
+  --shadow: light-dark(0 8px 28px rgba(28, 25, 23, 0.10), 0 8px 28px rgba(0, 0, 0, 0.45));
+}
+:root:has(> head > meta[name="color-scheme"][content="dark"]) { color-scheme: dark; }
+:root:has(> head > meta[name="color-scheme"][content="light"]) { color-scheme: light; }
+* { box-sizing: border-box; }
+html, body {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+  background: var(--bg);
+  color: var(--ink);
+  font: 13px/1.45 Inter, system-ui, sans-serif;
+  user-select: none;
+}
+#stage {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  cursor: grab;
+  touch-action: none;
+}
+#stage.dragging { cursor: grabbing; }
+
+.hud {
+  position: fixed;
+  z-index: 10;
+  background: var(--surface);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  box-shadow: var(--shadow);
+}
+
+.panel {
+  top: 14px;
+  left: 14px;
+  width: min(326px, calc(100vw - 28px));
+  max-height: calc(100vh - 28px);
+  overflow-y: auto;
+  padding: 12px 14px;
+  display: grid;
+  gap: 10px;
+}
+.panel.collapsed > :not(.panel-head) { display: none; }
+.panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.panel-head h1 { margin: 0; font-size: 15px; font-weight: 700; letter-spacing: -0.01em; }
+.panel-head .sub { font-size: 11px; color: var(--muted); display: block; margin-top: 1px; }
+.icon-btn {
+  border: 1px solid var(--line);
+  background: var(--surface-solid);
+  color: var(--ink);
+  border-radius: 8px;
+  width: 30px;
+  height: 30px;
+  display: inline-grid;
+  place-items: center;
+  cursor: pointer;
+  font-size: 14px;
+  flex: none;
+}
+.icon-btn:hover { border-color: var(--accent); color: var(--accent); }
+.head-actions { display: flex; gap: 6px; }
+
+.search-wrap { position: relative; }
+.search-wrap input {
+  width: 100%;
+  padding: 7px 28px 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-solid);
+  color: var(--ink);
+  font: inherit;
+  outline: none;
+}
+.search-wrap input:focus { border-color: var(--accent); }
+.search-clear {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  font-size: 14px;
+  padding: 2px 5px;
+}
+.search-meta { font-size: 11px; color: var(--muted); margin-top: 3px; }
+
+.sec-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  margin-bottom: 5px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+.sec-label button {
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font-size: 11px;
+  cursor: pointer;
+  padding: 0;
+}
+
+.pills { display: flex; flex-wrap: wrap; gap: 5px; }
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface-solid);
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: opacity 0.12s, border-color 0.12s;
+}
+.pill:hover { border-color: var(--accent); }
+.pill.off { opacity: 0.34; }
+.pill .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+.pill .cnt { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+
+.seg {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  background: var(--surface-2);
+  padding: 3px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  gap: 2px;
+}
+.seg button {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  padding: 4px 6px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.seg button.active {
+  background: var(--surface-solid);
+  color: var(--ink);
+  box-shadow: 0 1px 2px rgba(0,0,0,0.08);
+}
+
+.slider-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.slider-row input[type="range"] { flex: 1; accent-color: var(--accent); }
+.slider-row output { min-width: 36px; text-align: right; font-variant-numeric: tabular-nums; color: var(--ink); }
+
+.zoom-bar {
+  bottom: 14px;
+  right: 14px;
+  padding: 6px 8px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.zoom-bar .z-lbl {
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+  padding: 0 4px;
+  min-width: 46px;
+  text-align: center;
+}
+.stream-pill {
+  bottom: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 5px 12px;
+  font-size: 11.5px;
+  color: var(--muted);
+  display: none;
+}
+.stream-pill.show { display: block; }
+
+.inspector {
+  top: 14px;
+  right: 14px;
+  width: 268px;
+  padding: 12px;
+  display: none;
+  gap: 10px;
+}
+.inspector.show { display: grid; }
+.insp-top { display: flex; gap: 11px; align-items: center; }
+.insp-crop {
+  width: 84px;
+  height: 84px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: #ffffff;
+  flex: none;
+}
+.insp-char { font-size: 30px; line-height: 1.1; font-family: "Songti TC", serif; }
+.insp-code { font-size: 11px; color: var(--muted); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.insp-grid { display: grid; grid-template-columns: auto 1fr; gap: 3px 10px; font-size: 12px; }
+.insp-grid dt { color: var(--muted); }
+.insp-grid dd { margin: 0; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #fff;
+}
+.insp-err { color: #ef4444; font-weight: 600; }
+.insp-actions { display: flex; gap: 6px; margin-top: 2px; }
+.insp-actions a, .insp-actions button {
+  flex: 1;
+  text-align: center;
+  text-decoration: none;
+  padding: 5px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: var(--surface-solid);
+  color: var(--ink);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.insp-actions a:hover, .insp-actions button:hover { border-color: var(--accent); color: var(--accent); }
+
+.loading {
+  position: fixed;
+  inset: 0;
+  z-index: 30;
+  display: grid;
+  place-items: center;
+  background: var(--bg);
+  transition: opacity 0.2s ease;
+}
+.loading.done { opacity: 0; pointer-events: none; }
+</style>
+</head>
+<body>
+<canvas id="stage"></canvas>
+
+<div id="loading" class="loading">
+  <div style="text-align:center">
+    <strong style="font-size:15px">載入書體潛在空間…</strong>
+    <div id="load-txt" style="font-size:12px;color:var(--muted);margin-top:6px">讀取座標資料</div>
+  </div>
+</div>
+
+<div id="stream-pill" class="hud stream-pill"></div>
+
+<aside id="panel" class="hud panel">
+  <div class="panel-head">
+    <div>
+      <h1>書體潛在空間圖譜</h1>
+      <span id="subtitle" class="sub">glyph-style v0.7.0 · UMAP 2D</span>
+    </div>
+    <div class="head-actions">
+      <a class="icon-btn" href="../glyph-style-latent-3d/" title="立體圖" style="text-decoration:none;font-size:11px;font-weight:600">3D</a>
+      <button type="button" id="theme-btn" class="icon-btn" title="切換深淺色">◐</button>
+      <button type="button" id="collapse-btn" class="icon-btn" title="收合面板">−</button>
+    </div>
+  </div>
+
+  <div class="search-wrap">
+    <input id="search" type="text" placeholder="搜尋漢字或書目 (例：道、書、codh、guangyun)">
+    <button type="button" id="search-clear" class="search-clear" hidden aria-label="清除搜尋">×</button>
+    <div id="search-meta" class="search-meta"></div>
+  </div>
+
+  <div>
+    <div class="sec-label">
+      <span>書體篩選（單擊開關 · 雙擊飛至群聚）</span>
+      <button type="button" id="styles-all">全選</button>
+    </div>
+    <div id="style-pills" class="pills"></div>
+  </div>
+
+  <div>
+    <div class="sec-label"><span>著色方式</span></div>
+    <div id="color-seg" class="seg">
+      <button type="button" data-val="true" class="active">真實標註</button>
+      <button type="button" data-val="pred">模型預測</button>
+      <button type="button" data-val="err">誤判標紅</button>
+      <button type="button" data-val="conf">信心度</button>
+    </div>
+  </div>
+
+  <div>
+    <div class="sec-label"><span>顯示模式</span></div>
+    <div id="render-seg" class="seg">
+      <button type="button" data-val="auto" class="active">縮放顯字</button>
+      <button type="button" data-val="glyphs">常顯字圖</button>
+      <button type="button" data-val="dots">純點雲</button>
+    </div>
+  </div>
+
+  <div>
+    <div class="sec-label"><span>資料子集</span></div>
+    <div id="split-seg" class="seg">
+      <button type="button" data-val="all" class="active">全部</button>
+      <button type="button" data-val="atlas">典籍</button>
+      <button type="button" data-val="font">字型</button>
+      <button type="button" data-val="test">測試集</button>
+    </div>
+  </div>
+
+  <div class="slider-row">
+    <span>字圖大小</span>
+    <input id="tile-scale" type="range" min="0.6" max="1.8" step="0.1" value="1.0">
+    <output id="tile-scale-out">1.0×</output>
+  </div>
+  <div class="slider-row">
+    <span>字圖間距</span>
+    <input id="tile-gap" type="range" min="1.1" max="2.5" step="0.15" value="1.55">
+    <output id="tile-gap-out">適中</output>
+  </div>
+</aside>
+
+<aside id="inspector" class="hud inspector">
+  <div class="insp-top">
+    <canvas id="insp-crop" class="insp-crop" width="48" height="48"></canvas>
+    <div style="min-width:0">
+      <div id="insp-char" class="insp-char"></div>
+      <div id="insp-code" class="insp-code"></div>
+      <div id="insp-pin-tag" style="font-size:11px;color:var(--accent);margin-top:3px" hidden>已釘選（點空白處取消）</div>
+    </div>
+  </div>
+  <dl class="insp-grid">
+    <dt>真實書體</dt><dd id="insp-true"></dd>
+    <dt>模型預測</dt><dd id="insp-pred"></dd>
+    <dt>書目 / 群組</dt><dd id="insp-group"></dd>
+    <dt>來源語料</dt><dd id="insp-source"></dd>
+    <dt>子集</dt><dd id="insp-split"></dd>
+  </dl>
+  <div class="insp-actions">
+    <a id="insp-atlas-link" href="#" target="_blank" rel="noopener">在字形大圖譜檢視 ↗</a>
+    <button type="button" id="insp-unpin" hidden>取消釘選</button>
+  </div>
+</aside>
+
+<div class="hud zoom-bar">
+  <button type="button" id="zoom-out" class="icon-btn" title="縮小">−</button>
+  <span id="zoom-lbl" class="z-lbl">1.0×</span>
+  <button type="button" id="zoom-in" class="icon-btn" title="放大">+</button>
+  <button type="button" id="zoom-reset" class="icon-btn" title="重設視角">⌖</button>
+</div>
+
+<script>
+const STYLE_META = {
+  regular:  { zh: '楷書',   color: '#2563eb', rgb: [37, 99, 235] },
+  running:  { zh: '行書',   color: '#7c3aed', rgb: [124, 58, 237] },
+  cursive:  { zh: '草書',   color: '#d97706', rgb: [217, 119, 6] },
+  clerical: { zh: '隸書',   color: '#0d9488', rgb: [13, 148, 136] },
+  seal:     { zh: '篆書',   color: '#dc2626', rgb: [220, 38, 38] },
+  ming:     { zh: '宋・明體', color: '#059669', rgb: [5, 150, 105] },
+  gothic:   { zh: '黑體',   color: '#64748b', rgb: [100, 116, 139] },
+  fangsong: { zh: '仿宋',   color: '#db2777', rgb: [219, 39, 119] },
+  display:  { zh: '設計體', color: '#06b6d4', rgb: [6, 182, 212] },
+};
+const SPLIT_ZH = { train: 'bench-v2 訓練', val: 'bench-v2 驗證', test: 'bench-v2 測試', atlas: '字形大圖譜', font: '現代字型' };
+
+const canvas = document.querySelector('#stage');
+const ctx = canvas.getContext('2d');
+const dotCanvas = document.createElement('canvas');
+const dotCtx = dotCanvas.getContext('2d');
+const inspCrop = document.querySelector('#insp-crop');
+const inspCtx = inspCrop.getContext('2d');
+
+let DATA = null;
+let N = 0;
+let px, py, pTrue, pPred, pConf, pSplit;
+let classRGB = [];
+let classU32 = [];
+let classColor = [];
+let sheets = [];
+
+// Camera
+const cam = { x: 0.5, y: 0.5, zoom: 1.0 };
+let homeCam = { x: 0.5, y: 0.5, zoom: 1.0 };
+let targetCam = null;
+let dpr = Math.min(window.devicePixelRatio || 1, 2);
+let W = 0, H = 0, baseSpan = 800;
+let dotImg = null;
+let dotU32 = null;
+
+// Filter state
+let enabledMask = 0xffff;
+let colorMode = 'true';
+let renderMode = 'auto';
+let splitMode = 'all';
+let isFont;
+let tileScale = 1.0;
+let tileGap = 1.55;
+let searchQuery = '';
+let matchedIndices = null;
+
+// Interaction
+let hoveredIdx = -1;
+let pinnedIdx = -1;
+let dragging = false;
+let dragMoved = false;
+let lastPtr = { x: 0, y: 0 };
+let needsDraw = true;
+let drawnTiles = []; // [{i, x, y, half}] for exact hover hit-testing
+
+// World spatial hash (128x128)
+const GRID_N = 128;
+const gridBuckets = Array.from({ length: GRID_N * GRID_N }, () => []);
+
+function packABGR(r, g, b, a = 255) {
+  return ((a & 255) << 24) | ((b & 255) << 16) | ((g & 255) << 8) | (r & 255);
+}
+
+function isDarkTheme() {
+  const meta = document.querySelector('meta[name="color-scheme"]').content;
+  if (meta === 'dark') return true;
+  if (meta === 'light') return false;
+  return matchMedia('(prefers-color-scheme: dark)').matches;
+}
+
+function toggleColorScheme() {
+  const sysDark = matchMedia('(prefers-color-scheme: dark)').matches;
+  const next = isDarkTheme() ? 'light' : 'dark';
+  const meta = document.querySelector('meta[name="color-scheme"]');
+  try {
+    if ((next === 'dark') === sysDark) {
+      localStorage.removeItem('color-scheme');
+      meta.content = 'light dark';
+    } else {
+      localStorage.setItem('color-scheme', next);
+      meta.content = next;
+    }
+  } catch {
+    meta.content = next;
+  }
+  needsDraw = true;
+}
+window.addEventListener('storage', e => {
+  if (e.key === 'color-scheme') {
+    document.querySelector('meta[name="color-scheme"]').content = e.newValue ?? 'light dark';
+    needsDraw = true;
+  }
+});
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => { needsDraw = true; });
+
+function resize() {
+  dpr = Math.min(window.devicePixelRatio || 1, 2);
+  W = window.innerWidth;
+  H = window.innerHeight;
+  baseSpan = Math.min(W, H) * 0.94;
+  canvas.width = Math.round(W * dpr);
+  canvas.height = Math.round(H * dpr);
+  dotCanvas.width = W;
+  dotCanvas.height = H;
+  dotImg = dotCtx.createImageData(W, H);
+  dotU32 = new Uint32Array(dotImg.data.buffer);
+  needsDraw = true;
+}
+window.addEventListener('resize', resize);
+resize();
+
+function worldToScreen(wx, wy) {
+  const s = baseSpan * cam.zoom;
+  return [W * 0.5 + (wx - cam.x) * s, H * 0.5 + (wy - cam.y) * s];
+}
+function screenToWorld(sx, sy) {
+  const s = baseSpan * cam.zoom;
+  return [cam.x + (sx - W * 0.5) / s, cam.y + (sy - H * 0.5) / s];
+}
+function hanChar(code) {
+  if (!code || !code.startsWith('U+')) return '';
+  const cp = parseInt(code.slice(2), 16);
+  return Number.isFinite(cp) ? String.fromCodePoint(cp) : '';
+}
+
+function inSubset(i) {
+  return splitMode === 'all' ? true
+    : splitMode === 'font' ? isFont[i] === 1
+    : DATA.meta.splits[pSplit[i]] === splitMode;
+}
+// Display faces fall outside the classifier's styles, so a prediction cannot be wrong for them.
+function isWrong(i) {
+  return pTrue[i] !== pPred[i] && pTrue[i] < DATA.meta.model_classes;
+}
+function isVisible(i) {
+  if ((enabledMask & (1 << pTrue[i])) === 0) return false;
+  if (!inSubset(i)) return false;
+  return true;
+}
+
+function splatDots(dark) {
+  const bgU32 = dark ? packABGR(15, 17, 22, 255) : packABGR(247, 246, 241, 255);
+  dotU32.fill(bgU32);
+  const dimU32 = dark ? packABGR(60, 68, 84, 255) : packABGR(208, 205, 198, 255);
+  const errU32 = packABGR(239, 68, 68, 255);
+  const s = baseSpan * cam.zoom;
+  const cx = cam.x, cy = cam.y, hw = W * 0.5, hh = H * 0.5;
+  const hasSearch = matchedIndices !== null;
+    const bigDot = cam.zoom >= 1.5;
+
+  for (let i = 0; i < N; i++) {
+    const t = pTrue[i];
+    if ((enabledMask & (1 << t)) === 0) continue;
+    if (!inSubset(i)) continue;
+
+    const ix = (hw + (px[i] - cx) * s) | 0;
+    const iy = (hh + (py[i] - cy) * s) | 0;
+    if (ix < 1 || ix >= W - 2 || iy < 1 || iy >= H - 2) continue;
+
+    let col;
+    if (hasSearch && !matchedIndices.has(i)) {
+      col = dimU32;
+    } else if (colorMode === 'true') {
+      col = classU32[t];
+    } else if (colorMode === 'pred') {
+      col = classU32[pPred[i]];
+    } else if (colorMode === 'err') {
+      col = isWrong(i) ? errU32 : dimU32;
+    } else {
+      const c = pConf[i] / 1000;
+      const r = Math.round(230 * (1 - c) + 37 * c);
+      const g = Math.round(80 * (1 - c) + 150 * c);
+      const b = Math.round(60 * (1 - c) + 235 * c);
+      col = packABGR(r, g, b, 255);
+    }
+
+    const row = iy * W + ix;
+    dotU32[row] = col;
+    dotU32[row + 1] = col;
+    dotU32[row + W] = col;
+    dotU32[row + W + 1] = col;
+    if (bigDot) {
+      dotU32[row - 1] = col;
+      dotU32[row - W] = col;
+    }
+  }
+  dotCtx.putImageData(dotImg, 0, 0);
+}
+
+function draw() {
+  if (!DATA) return;
+  const dark = isDarkTheme();
+
+  // 1. Ultra-fast Uint32 pixel splat of all 50k+ points (< 1.5ms)
+  splatDots(dark);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.imageSmoothingEnabled = false;
+  ctx.drawImage(dotCanvas, 0, 0, W, H);
+  ctx.imageSmoothingEnabled = true;
+
+  // 2. Subtle grid
+  const s = baseSpan * cam.zoom;
+  const step = cam.zoom < 3 ? 0.1 : cam.zoom < 12 ? 0.025 : 0.005;
+  ctx.strokeStyle = dark ? 'rgba(255,255,255,0.032)' : 'rgba(28,25,23,0.042)';
+  ctx.lineWidth = 1;
+  const [wx0, wy0] = screenToWorld(0, 0);
+  const [wx1, wy1] = screenToWorld(W, H);
+  ctx.beginPath();
+  for (let gx = Math.floor(wx0 / step) * step; gx <= wx1; gx += step) {
+    const sx = W * 0.5 + (gx - cam.x) * s;
+    ctx.moveTo(sx, 0); ctx.lineTo(sx, H);
+  }
+  for (let gy = Math.floor(wy0 / step) * step; gy <= wy1; gy += step) {
+    const sy = H * 0.5 + (gy - cam.y) * s;
+    ctx.moveTo(0, sy); ctx.lineTo(W, sy);
+  }
+  ctx.stroke();
+
+  // 3. Screen-space decluttered glyph tiles (NEVER overlaps, capped <= 320 tiles -> locked 60 FPS!)
+  drawnTiles = [];
+  const drawGlyphs = renderMode === 'glyphs' || (renderMode === 'auto' && cam.zoom >= 2.0);
+  const tilePx = DATA.meta.tile_size;
+  const cols = DATA.meta.sheet_cols;
+  const perSheet = cols * cols;
+  const glyphSize = Math.max(26, Math.min(64, (24 + Math.log2(Math.max(cam.zoom, 1)) * 8.5) * tileScale));
+  const half = glyphSize * 0.5;
+  const hasSearch = matchedIndices !== null;
+  
+  if (drawGlyphs) {
+    const cellPx = Math.max(28, Math.round(glyphSize * (dragging ? tileGap * 1.25 : tileGap)));
+    const occCols = Math.ceil(W / cellPx) + 2;
+    const occRows = Math.ceil(H / cellPx) + 2;
+    const occ = new Uint8Array(occCols * occRows);
+    ctx.imageSmoothingEnabled = !dragging;
+
+    // Only walk world buckets inside the viewport!
+    const bx0 = Math.max(0, Math.floor(wx0 * GRID_N) - 1);
+    const bx1 = Math.min(GRID_N - 1, Math.floor(wx1 * GRID_N) + 1);
+    const by0 = Math.max(0, Math.floor(wy0 * GRID_N) - 1);
+    const by1 = Math.min(GRID_N - 1, Math.floor(wy1 * GRID_N) + 1);
+
+    for (let by = by0; by <= by1; by++) {
+      const rowOff = by * GRID_N;
+      for (let bx = bx0; bx <= bx1; bx++) {
+        const bucket = gridBuckets[rowOff + bx];
+        for (let k = 0; k < bucket.length; k++) {
+          const i = bucket[k];
+          const t = pTrue[i];
+          if ((enabledMask & (1 << t)) === 0) continue;
+          if (!inSubset(i)) continue;
+          if (hasSearch && !matchedIndices.has(i)) continue;
+          if (colorMode === 'err' && !isWrong(i)) continue;
+
+          const sx = W * 0.5 + (px[i] - cam.x) * s;
+          const sy = H * 0.5 + (py[i] - cam.y) * s;
+          if (sx < -half || sx > W + half || sy < -half || sy > H + half) continue;
+
+          const ox = Math.floor(sx / cellPx) + 1;
+          const oy = Math.floor(sy / cellPx) + 1;
+          const oIdx = oy * occCols + ox;
+          if (occ[oIdx]) continue;
+
+          const sh = sheets[(i / perSheet) | 0];
+          if (!sh) continue;
+
+          occ[oIdx] = 1;
+          const cell = i % perSheet;
+          const ux = (cell % cols) * tilePx;
+          const uy = ((cell / cols) | 0) * tilePx;
+
+          ctx.drawImage(sh, ux, uy, tilePx, tilePx, sx - half, sy - half, glyphSize, glyphSize);
+          ctx.strokeStyle = colorMode === 'err' ? '#ef4444' : (colorMode === 'pred' ? classColor[pPred[i]] : classColor[t]);
+          ctx.lineWidth = 1.6;
+          ctx.strokeRect(sx - half, sy - half, glyphSize, glyphSize);
+          drawnTiles.push({ i, x: sx, y: sy, half });
+        }
+      }
+    }
+    ctx.imageSmoothingEnabled = true;
+  } else if (hasSearch && matchedIndices.size <= 300) {
+    // Even in dot mode, show crisp glyph previews for small search results!
+    for (const i of matchedIndices) {
+      if (!isVisible(i)) continue;
+      const sx = W * 0.5 + (px[i] - cam.x) * s;
+      const sy = H * 0.5 + (py[i] - cam.y) * s;
+      if (sx < -24 || sx > W + 24 || sy < -24 || sy > H + 24) continue;
+      const sh = sheets[(i / perSheet) | 0];
+      if (!sh) continue;
+      const sz = 30, h2 = 15;
+      const cell = i % perSheet;
+      ctx.drawImage(sh, (cell % cols) * tilePx, ((cell / cols) | 0) * tilePx, tilePx, tilePx, sx - h2, sy - h2, sz, sz);
+      ctx.strokeStyle = '#2563eb';
+      ctx.lineWidth = 1.8;
+      ctx.strokeRect(sx - h2, sy - h2, sz, sz);
+      drawnTiles.push({ i, x: sx, y: sy, half: h2 });
+    }
+  }
+
+  // 4. Hovered & pinned highlight on top
+  for (const idx of [pinnedIdx, hoveredIdx]) {
+    if (idx < 0 || !isVisible(idx)) continue;
+    const sx = W * 0.5 + (px[idx] - cam.x) * s;
+    const sy = H * 0.5 + (py[idx] - cam.y) * s;
+    const sz = Math.max(glyphSize * 1.25, 48);
+    const h2 = sz * 0.5;
+    const sh = sheets[(idx / perSheet) | 0];
+    if (sh) {
+      const cell = idx % perSheet;
+      ctx.drawImage(sh, (cell % cols) * tilePx, ((cell / cols) | 0) * tilePx, tilePx, tilePx, sx - h2, sy - h2, sz, sz);
+      ctx.strokeStyle = idx === pinnedIdx ? '#2563eb' : '#f59e0b';
+      ctx.lineWidth = 2.8;
+      ctx.strokeRect(sx - h2, sy - h2, sz, sz);
+    }
+  }
+
+  // 5. Cluster labels (fade smoothly when zoomed in)
+  const labelAlpha = Math.max(0, Math.min(1, 1.45 - cam.zoom * 0.25));
+  if (labelAlpha > 0.04) {
+    ctx.globalAlpha = labelAlpha;
+    ctx.font = '700 13px Inter, system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    for (const c of DATA.meta.centroids) {
+      const clsIdx = DATA.meta.classes.indexOf(c.style);
+      if ((enabledMask & (1 << clsIdx)) === 0) continue;
+      const [sx, sy] = worldToScreen(c.x, c.y);
+      const ly = sy - 22;
+      const meta = STYLE_META[c.style] || { zh: c.style, color: '#666' };
+      const text = `${meta.zh}  ${c.count.toLocaleString()}`;
+      const tw = ctx.measureText(text).width + 18;
+      ctx.fillStyle = dark ? 'rgba(15,17,22,0.84)' : 'rgba(255,255,255,0.90)';
+      ctx.beginPath();
+      ctx.roundRect(sx - tw * 0.5, ly - 13, tw, 26, 999);
+      ctx.fill();
+      ctx.strokeStyle = meta.color;
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+      ctx.fillStyle = dark ? '#f5f5f4' : '#1c1917';
+      ctx.fillText(text, sx, ly + 0.5);
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  document.querySelector('#zoom-lbl').textContent = `${cam.zoom.toFixed(cam.zoom < 10 ? 1 : 0)}×`;
+}
+
+function tick() {
+  if (targetCam) {
+    cam.x += (targetCam.x - cam.x) * 0.18;
+    cam.y += (targetCam.y - cam.y) * 0.18;
+    cam.zoom += (targetCam.zoom - cam.zoom) * 0.18;
+    if (Math.abs(targetCam.x - cam.x) < 1e-4 && Math.abs(targetCam.y - cam.y) < 1e-4 && Math.abs(targetCam.zoom - cam.zoom) < 0.01) {
+      Object.assign(cam, targetCam);
+      targetCam = null;
+    }
+    needsDraw = true;
+  }
+  if (needsDraw) {
+    needsDraw = false;
+    draw();
+  }
+  requestAnimationFrame(tick);
+}
+
+function pickAt(sx, sy) {
+  if (!DATA) return -1;
+  // First check currently rendered visible glyph tiles (exact visual match!)
+  for (let k = drawnTiles.length - 1; k >= 0; k--) {
+    const t = drawnTiles[k];
+    if (Math.abs(sx - t.x) <= t.half && Math.abs(sy - t.y) <= t.half) return t.i;
+  }
+  // Fallback to spatial bucket nearest point
+  const [wx, wy] = screenToWorld(sx, sy);
+  const gx = Math.max(0, Math.min(GRID_N - 1, Math.floor(wx * GRID_N)));
+  const gy = Math.max(0, Math.min(GRID_N - 1, Math.floor(wy * GRID_N)));
+  const maxD2 = 16 * 16;
+  const s = baseSpan * cam.zoom;
+  let best = -1, bestD2 = maxD2;
+  for (let dy = -1; dy <= 1; dy++) {
+    const ny = gy + dy;
+    if (ny < 0 || ny >= GRID_N) continue;
+    for (let dx = -1; dx <= 1; dx++) {
+      const nx = gx + dx;
+      if (nx < 0 || nx >= GRID_N) continue;
+      const bucket = gridBuckets[ny * GRID_N + nx];
+      for (let k = 0; k < bucket.length; k++) {
+        const i = bucket[k];
+        if (!isVisible(i)) continue;
+        const d2 = (W * 0.5 + (px[i] - cam.x) * s - sx) ** 2 + (H * 0.5 + (py[i] - cam.y) * s - sy) ** 2;
+        if (d2 < bestD2) { bestD2 = d2; best = i; }
+      }
+    }
+  }
+  return best;
+}
+
+function showInspector(i) {
+  const el = document.querySelector('#inspector');
+  if (i < 0 || !DATA) { el.classList.remove('show'); return; }
+  el.classList.add('show');
+  const p = DATA.points[i];
+  const classes = DATA.meta.classes;
+  const tilePx = DATA.meta.tile_size;
+  const cols = DATA.meta.sheet_cols;
+  const perSheet = cols * cols;
+  inspCrop.width = tilePx;
+  inspCrop.height = tilePx;
+  inspCtx.fillStyle = '#ffffff';
+  inspCtx.fillRect(0, 0, tilePx, tilePx);
+  const sh = sheets[(i / perSheet) | 0];
+  if (sh) {
+    const cell = i % perSheet;
+    inspCtx.drawImage(sh, (cell % cols) * tilePx, ((cell / cols) | 0) * tilePx, tilePx, tilePx, 0, 0, tilePx, tilePx);
+  }
+  const ch = hanChar(p[6]);
+  document.querySelector('#insp-char').textContent = ch || '—';
+  document.querySelector('#insp-code').textContent = p[6] || '(unencoded)';
+  const tMeta = STYLE_META[classes[p[2]]] || { zh: classes[p[2]], color: '#666' };
+  const pMeta = STYLE_META[classes[p[3]]] || { zh: classes[p[3]], color: '#666' };
+  document.querySelector('#insp-true').innerHTML = `<span class="badge" style="background:${tMeta.color}">${tMeta.zh}</span>`;
+  const wrong = isWrong(i);
+  document.querySelector('#insp-pred').innerHTML = `<span class="badge" style="background:${pMeta.color}">${pMeta.zh}</span> <span class="${wrong ? 'insp-err' : ''}">${(p[4] / 10).toFixed(1)}%${wrong ? ' ✕' : ''}</span>`;
+  document.querySelector('#insp-group').textContent = DATA.groups[p[7]] || '—';
+  document.querySelector('#insp-source').textContent = DATA.sources[p[8]] || '—';
+  document.querySelector('#insp-split').textContent = SPLIT_ZH[DATA.meta.splits[p[5]]] || DATA.meta.splits[p[5]];
+  const link = document.querySelector('#insp-atlas-link');
+  if (ch) { link.href = `https://glyphatlas.org/zh/character/${encodeURIComponent(ch)}`; link.hidden = false; }
+  else { link.hidden = true; }
+  const isPinned = i === pinnedIdx;
+  document.querySelector('#insp-pin-tag').hidden = !isPinned;
+  document.querySelector('#insp-unpin').hidden = !isPinned;
+}
+
+// Pointer pan & zoom
+canvas.addEventListener('pointerdown', e => {
+  if (e.button !== 0) return;
+  dragging = true; dragMoved = false; targetCam = null;
+  lastPtr = { x: e.clientX, y: e.clientY };
+  canvas.classList.add('dragging');
+  canvas.setPointerCapture(e.pointerId);
+});
+canvas.addEventListener('pointermove', e => {
+  if (dragging) {
+    const dx = e.clientX - lastPtr.x, dy = e.clientY - lastPtr.y;
+    if (Math.abs(dx) + Math.abs(dy) > 2) dragMoved = true;
+    const s = baseSpan * cam.zoom;
+    cam.x -= dx / s; cam.y -= dy / s;
+    lastPtr = { x: e.clientX, y: e.clientY };
+    needsDraw = true;
+    return;
+  }
+  const hit = pickAt(e.clientX, e.clientY);
+  if (hit !== hoveredIdx) {
+    hoveredIdx = hit;
+    if (pinnedIdx < 0) showInspector(hoveredIdx);
+    needsDraw = true;
+  }
+});
+canvas.addEventListener('pointerup', e => {
+  if (!dragging) return;
+  dragging = false;
+  canvas.classList.remove('dragging');
+  if (!dragMoved) {
+    const hit = pickAt(e.clientX, e.clientY);
+    pinnedIdx = hit;
+    showInspector(pinnedIdx >= 0 ? pinnedIdx : hoveredIdx);
+    needsDraw = true;
+  }
+});
+canvas.addEventListener('wheel', e => {
+  e.preventDefault();
+  targetCam = null;
+  const factor = Math.exp(-e.deltaY * 0.0018);
+  const nextZoom = Math.max(0.6, Math.min(60, cam.zoom * factor));
+  const [wx, wy] = screenToWorld(e.clientX, e.clientY);
+  cam.zoom = nextZoom;
+  const s = baseSpan * cam.zoom;
+  cam.x = wx - (e.clientX - W * 0.5) / s;
+  cam.y = wy - (e.clientY - H * 0.5) / s;
+  needsDraw = true;
+}, { passive: false });
+
+document.querySelector('#theme-btn').addEventListener('click', toggleColorScheme);
+document.querySelector('#collapse-btn').addEventListener('click', () => {
+  const collapsed = document.querySelector('#panel').classList.toggle('collapsed');
+  document.querySelector('#collapse-btn').textContent = collapsed ? '+' : '−';
+});
+document.querySelector('#zoom-in').addEventListener('click', () => { targetCam = { x: cam.x, y: cam.y, zoom: Math.min(60, cam.zoom * 1.65) }; });
+document.querySelector('#zoom-out').addEventListener('click', () => { targetCam = { x: cam.x, y: cam.y, zoom: Math.max(0.6, cam.zoom / 1.65) }; });
+document.querySelector('#zoom-reset').addEventListener('click', () => { targetCam = { ...homeCam }; });
+document.querySelector('#insp-unpin').addEventListener('click', () => { pinnedIdx = -1; showInspector(-1); needsDraw = true; });
+
+function wireSeg(id, onChange) {
+  const wrap = document.querySelector(id);
+  wrap.addEventListener('click', e => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    for (const x of wrap.querySelectorAll('button')) x.classList.toggle('active', x === b);
+    onChange(b.dataset.val);
+    needsDraw = true;
+  });
+}
+wireSeg('#color-seg', v => { colorMode = v; });
+wireSeg('#render-seg', v => { renderMode = v; });
+wireSeg('#split-seg', v => { splitMode = v; });
+
+document.querySelector('#tile-scale').addEventListener('input', e => {
+  tileScale = Number(e.target.value);
+  document.querySelector('#tile-scale-out').textContent = `${tileScale.toFixed(1)}×`;
+  needsDraw = true;
+});
+document.querySelector('#tile-gap').addEventListener('input', e => {
+  tileGap = Number(e.target.value);
+  document.querySelector('#tile-gap-out').textContent = tileGap < 1.25 ? '密集' : tileGap > 1.75 ? '稀疏' : '適中';
+  needsDraw = true;
+});
+
+const searchInput = document.querySelector('#search');
+const searchClear = document.querySelector('#search-clear');
+const searchMeta = document.querySelector('#search-meta');
+function runSearch() {
+  searchQuery = searchInput.value.trim();
+  searchClear.hidden = !searchQuery;
+  if (!searchQuery || !DATA) { matchedIndices = null; searchMeta.textContent = ''; needsDraw = true; return; }
+  const q = searchQuery.toLowerCase();
+  const isSingleChar = [...searchQuery].length === 1 && searchQuery.codePointAt(0) > 0x2e00;
+  const targetCode = isSingleChar ? `U+${searchQuery.codePointAt(0).toString(16).toUpperCase().padStart(4, '0')}` : null;
+  const set = new Set();
+  for (let i = 0; i < N; i++) {
+    const p = DATA.points[i];
+    if (targetCode) {
+      if (p[6] === targetCode) set.add(i);
+    } else {
+      const grp = (DATA.groups[p[7]] || '').toLowerCase();
+      const src = (DATA.sources[p[8]] || '').toLowerCase();
+      if (grp.includes(q) || src.includes(q) || (p[6] || '').toLowerCase() === q) set.add(i);
+    }
+  }
+  matchedIndices = set;
+  searchMeta.textContent = `符合 ${set.size.toLocaleString()} 枚字形`;
+  needsDraw = true;
+}
+searchInput.addEventListener('input', runSearch);
+searchClear.addEventListener('click', () => { searchInput.value = ''; runSearch(); });
+
+async function streamSheets(numSheets) {
+  const pill = document.querySelector('#stream-pill');
+  pill.classList.add('show');
+  let loaded = 0;
+  let nextIdx = 0;
+  const workers = Array.from({ length: 4 }, async () => {
+    while (nextIdx < numSheets) {
+      const idx = nextIdx++;
+      try {
+        const res = await fetch(`./sheets/sheet_${String(idx).padStart(2, '0')}.webp`);
+        const blob = await res.blob();
+        sheets[idx] = await createImageBitmap(blob);
+      } catch {}
+      loaded++;
+      pill.textContent = `串流字形圖集 ${loaded} / ${numSheets}…`;
+      if (loaded <= 4 || loaded % 3 === 0 || loaded === numSheets) needsDraw = true;
+    }
+  });
+  await Promise.all(workers);
+  pill.classList.remove('show');
+  needsDraw = true;
+}
+
+async function boot() {
+  const res = await fetch('./data.json');
+  DATA = await res.json();
+  const m = DATA.meta;
+  N = DATA.points.length;
+
+  px = new Float32Array(N);
+  py = new Float32Array(N);
+  pTrue = new Uint8Array(N);
+  pPred = new Uint8Array(N);
+  pConf = new Uint16Array(N);
+  pSplit = new Uint8Array(N);
+  const fontGroups = DATA.groups.map(g => g.startsWith("font:") ? 1 : 0);
+  isFont = Uint8Array.from(DATA.points, p => fontGroups[p[7]]);
+
+  classColor = m.classes.map(c => (STYLE_META[c] || { color: '#888' }).color);
+  classRGB = m.classes.map(c => (STYLE_META[c] || { rgb: [136, 136, 136] }).rgb);
+  classU32 = classRGB.map(([r, g, b]) => packABGR(r, g, b, 255));
+
+  for (let i = 0; i < N; i++) {
+    const p = DATA.points[i];
+    px[i] = p[0]; py[i] = p[1];
+    pTrue[i] = p[2] >= 0 ? p[2] : 0;
+    pPred[i] = p[3] >= 0 ? p[3] : 0;
+    pConf[i] = p[4];
+    pSplit[i] = p[5];
+    const gx = Math.max(0, Math.min(GRID_N - 1, Math.floor(p[0] * GRID_N)));
+    const gy = Math.max(0, Math.min(GRID_N - 1, Math.floor(p[1] * GRID_N)));
+    gridBuckets[gy * GRID_N + gx].push(i);
+  }
+
+  document.querySelector('#subtitle').textContent =
+    `${N.toLocaleString()}字 · ${DATA.groups.filter(g => !g.startsWith('font:')).length.toLocaleString()}冊 · ${DATA.groups.filter(g => g.startsWith('font:')).length}字型`;
+
+  // Auto-frame camera (shifted right of left panel)
+  const xs = Array.from(px).sort((a, b) => a - b);
+  const ys = Array.from(py).sort((a, b) => a - b);
+  const x0 = xs[Math.floor(N * 0.005)], x1 = xs[Math.floor(N * 0.995)];
+  const y0 = ys[Math.floor(N * 0.005)], y1 = ys[Math.floor(N * 0.995)];
+  const spanX = Math.max(x1 - x0, 0.1), spanY = Math.max(y1 - y0, 0.1);
+  const availW = Math.max(320, W - 360), availH = Math.max(320, H - 90);
+  const fitZoom = Math.min(availW / (spanX * baseSpan), availH / (spanY * baseSpan)) * 0.88;
+  homeCam = { x: (x0 + x1) * 0.5 - (170 / (baseSpan * fitZoom)), y: (y0 + y1) * 0.5, zoom: Math.max(0.8, Math.min(4.0, fitZoom)) };
+  Object.assign(cam, homeCam);
+
+  // Build style pills
+  const pillsWrap = document.querySelector('#style-pills');
+  const counts = new Array(m.classes.length).fill(0);
+  for (let i = 0; i < N; i++) counts[pTrue[i]]++;
+  enabledMask = (1 << m.classes.length) - 1;
+  m.classes.forEach((cls, idx) => {
+    const meta = STYLE_META[cls] || { zh: cls, color: '#666' };
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'pill';
+    btn.dataset.idx = String(idx);
+    btn.innerHTML = `<span class="dot" style="background:${meta.color}"></span><span>${meta.zh}</span><span class="cnt">${counts[idx].toLocaleString()}</span>`;
+    btn.addEventListener('click', () => {
+      enabledMask ^= (1 << idx);
+      btn.classList.toggle('off', (enabledMask & (1 << idx)) === 0);
+      needsDraw = true;
+    });
+    btn.addEventListener('dblclick', () => {
+      const c = m.centroids.find(x => x.style === cls);
+      if (c) targetCam = { x: c.x, y: c.y, zoom: 5.5 };
+    });
+    pillsWrap.appendChild(btn);
+  });
+  document.querySelector('#styles-all').addEventListener('click', () => {
+    enabledMask = (1 << m.classes.length) - 1;
+    for (const b of pillsWrap.querySelectorAll('.pill')) b.classList.remove('off');
+    needsDraw = true;
+  });
+
+  // Open immediately! Stream WebP sprite sheets in background
+  sheets = new Array(m.num_sheets);
+  document.querySelector('#loading').classList.add('done');
+  needsDraw = true;
+  requestAnimationFrame(tick);
+  streamSheets(m.num_sheets);
+}
+
+boot();
+</script>
+</body>
+</html>

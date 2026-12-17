@@ -1,0 +1,1071 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<script>
+try {
+  document.querySelector('meta[name="color-scheme"]').content = localStorage.getItem('color-scheme') ?? 'light dark';
+} catch {}
+</script>
+<title>書體潛在空間3D · glyph-style</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --bg: light-dark(#f6f5f0, #090b10);
+  --surface: light-dark(rgba(255, 255, 255, 0.88), rgba(18, 21, 30, 0.88));
+  --surface-solid: light-dark(#ffffff, #141822);
+  --surface-2: light-dark(#efede6, #1d2230);
+  --ink: light-dark(#1c1917, #f1f0ea);
+  --muted: light-dark(#6b665e, #9b9aa3);
+  --line: light-dark(rgba(28, 25, 23, 0.12), rgba(255, 255, 255, 0.12));
+  --accent: light-dark(#2563eb, #60a5fa);
+  --shadow: light-dark(0 8px 28px rgba(28, 25, 23, 0.10), 0 8px 32px rgba(0, 0, 0, 0.55));
+}
+:root:has(> head > meta[name="color-scheme"][content="dark"]) { color-scheme: dark; }
+:root:has(> head > meta[name="color-scheme"][content="light"]) { color-scheme: light; }
+* { box-sizing: border-box; }
+html, body {
+  margin: 0; height: 100%; overflow: hidden;
+  background: var(--bg); color: var(--ink);
+  font: 13px/1.45 Inter, system-ui, sans-serif;
+  user-select: none;
+}
+#gl, #ov {
+  position: fixed; inset: 0; width: 100%; height: 100%; display: block;
+}
+#ov { cursor: grab; touch-action: none; }
+#ov.dragging { cursor: grabbing; }
+
+.hud {
+  position: fixed; z-index: 10;
+  background: var(--surface);
+  backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+  border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow);
+}
+.panel {
+  top: 14px; left: 14px;
+  width: min(326px, calc(100vw - 28px));
+  max-height: calc(100vh - 28px);
+  overflow-y: auto; padding: 12px 14px;
+  display: grid; gap: 10px;
+}
+.panel.collapsed > :not(.panel-head) { display: none; }
+.panel-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.panel-head h1 { margin: 0; font-size: 15px; font-weight: 700; letter-spacing: -0.01em; }
+.panel-head .sub { font-size: 11px; color: var(--muted); display: block; margin-top: 1px; }
+.icon-btn {
+  border: 1px solid var(--line); background: var(--surface-solid); color: var(--ink);
+  border-radius: 8px; width: 30px; height: 30px; display: inline-grid; place-items: center;
+  cursor: pointer; font-size: 14px; flex: none;
+}
+.icon-btn:hover, .icon-btn.on { border-color: var(--accent); color: var(--accent); }
+.head-actions { display: flex; gap: 6px; }
+
+.search-wrap { position: relative; }
+.search-wrap input {
+  width: 100%; padding: 7px 28px 7px 10px;
+  border: 1px solid var(--line); border-radius: 8px;
+  background: var(--surface-solid); color: var(--ink); font: inherit; outline: none;
+}
+.search-wrap input:focus { border-color: var(--accent); }
+.search-clear {
+  position: absolute; right: 6px; top: 17px; transform: translateY(-50%);
+  border: 0; background: transparent; color: var(--muted); cursor: pointer; font-size: 14px; padding: 2px 5px;
+}
+.search-meta { font-size: 11px; color: var(--muted); margin-top: 3px; }
+
+.sec-label {
+  font-size: 11px; font-weight: 600; color: var(--muted); margin-bottom: 5px;
+  display: flex; justify-content: space-between; align-items: center;
+}
+.sec-label button { border: 0; background: transparent; color: var(--accent); font-size: 11px; cursor: pointer; padding: 0; }
+
+.pills { display: flex; flex-wrap: wrap; gap: 5px; }
+.pill {
+  display: inline-flex; align-items: center; gap: 5px; padding: 4px 8px;
+  border-radius: 999px; border: 1px solid var(--line); background: var(--surface-solid);
+  color: var(--ink); font-size: 12px; font-weight: 500; cursor: pointer;
+}
+.pill:hover { border-color: var(--accent); }
+.pill.off { opacity: 0.34; }
+.pill .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+.pill .cnt { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+
+.seg {
+  display: grid; grid-auto-flow: column; grid-auto-columns: 1fr;
+  background: var(--surface-2); padding: 3px; border-radius: 8px; border: 1px solid var(--line); gap: 2px;
+}
+.seg button {
+  border: 0; background: transparent; color: var(--muted); padding: 4px 6px;
+  border-radius: 6px; font-size: 11.5px; font-weight: 500; cursor: pointer; white-space: nowrap;
+}
+.seg button.active { background: var(--surface-solid); color: var(--ink); box-shadow: 0 1px 2px rgba(0,0,0,0.08); }
+
+.slider-row { display: flex; align-items: center; gap: 8px; font-size: 11.5px; color: var(--muted); }
+.slider-row input[type="range"] { flex: 1; accent-color: var(--accent); }
+.slider-row output { min-width: 36px; text-align: right; font-variant-numeric: tabular-nums; color: var(--ink); }
+
+.hint-row { font-size: 11px; color: var(--muted); line-height: 1.4; }
+
+.zoom-bar { bottom: 14px; right: 14px; padding: 6px 8px; display: flex; align-items: center; gap: 5px; }
+.zoom-bar .z-lbl { font-size: 11.5px; font-variant-numeric: tabular-nums; color: var(--muted); padding: 0 4px; min-width: 46px; text-align: center; }
+
+.stream-pill {
+  bottom: 14px; left: 50%; transform: translateX(-50%);
+  padding: 5px 12px; font-size: 11.5px; color: var(--muted); display: none;
+}
+.stream-pill.show { display: block; }
+
+.inspector { top: 14px; right: 14px; width: 268px; padding: 12px; display: none; gap: 10px; }
+.inspector.show { display: grid; }
+.insp-top { display: flex; gap: 11px; align-items: center; }
+.insp-crop { width: 80px; height: 80px; border-radius: 8px; border: 1px solid var(--line); background: #ffffff; flex: none; }
+.insp-char { font-size: 30px; line-height: 1.1; font-family: "Songti TC", serif; }
+.insp-code { font-size: 11px; color: var(--muted); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.insp-grid { display: grid; grid-template-columns: auto 1fr; gap: 3px 10px; font-size: 12px; }
+.insp-grid dt { color: var(--muted); }
+.insp-grid dd { margin: 0; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.badge { display: inline-flex; align-items: center; padding: 1px 7px; border-radius: 999px; font-size: 11px; font-weight: 600; color: #fff; }
+.insp-err { color: #ef4444; font-weight: 600; }
+.insp-actions { display: flex; gap: 6px; margin-top: 2px; }
+.insp-actions a, .insp-actions button {
+  flex: 1; text-align: center; text-decoration: none; padding: 5px 8px;
+  border-radius: 7px; border: 1px solid var(--line); background: var(--surface-solid);
+  color: var(--ink); font-size: 11.5px; font-weight: 500; cursor: pointer;
+}
+.insp-actions a:hover, .insp-actions button:hover { border-color: var(--accent); color: var(--accent); }
+
+.loading {
+  position: fixed; inset: 0; z-index: 30; display: grid; place-items: center;
+  background: var(--bg); transition: opacity 0.2s ease;
+}
+.loading.done { opacity: 0; pointer-events: none; }
+
+* { scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+input[type="range"] { appearance: none; height: 16px; background: transparent; cursor: pointer; }
+input[type="range"]::-webkit-slider-runnable-track { height: 4px; border-radius: 4px; background: var(--line); }
+input[type="range"]::-moz-range-track { height: 4px; border-radius: 4px; background: var(--line); }
+input[type="range"]::-webkit-slider-thumb { appearance: none; width: 14px; height: 14px; margin-top: -5px; border-radius: 50%; background: var(--accent); }
+input[type="range"]::-moz-range-thumb { width: 14px; height: 14px; border: 0; border-radius: 50%; background: var(--accent); }
+:is(button, a, input):focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+a.icon-btn { text-decoration: none; font-size: 11px; font-weight: 600; }
+</style>
+</head>
+<body>
+<canvas id="gl"></canvas>
+<canvas id="ov"></canvas>
+
+<div id="loading" class="loading">
+  <div style="text-align:center">
+    <strong style="font-size:15px">載入中…</strong>
+    <div id="load-txt" style="font-size:12px;color:var(--muted);margin-top:6px"></div>
+  </div>
+</div>
+
+<div id="stream-pill" class="hud stream-pill"></div>
+
+<aside id="panel" class="hud panel">
+  <div class="panel-head">
+    <div>
+      <h1>書體潛在空間</h1>
+      <span id="subtitle" class="sub">glyph-style v0.7.0 · WebGL2 3D UMAP</span>
+    </div>
+    <div class="head-actions">
+      <a class="icon-btn" href="../glyph-style-latent/" title="平面圖">2D</a>
+      <button type="button" id="spin-btn" class="icon-btn on" title="自動旋轉">↻</button>
+      <button type="button" id="theme-btn" class="icon-btn" title="切換深淺色">◐</button>
+      <button type="button" id="collapse-btn" class="icon-btn" title="收合面板">−</button>
+    </div>
+  </div>
+
+  <div class="search-wrap">
+    <input id="search" type="text" placeholder="搜尋漢字或書目">
+    <button type="button" id="search-clear" class="search-clear" hidden aria-label="清除搜尋">×</button>
+    <div id="search-meta" class="search-meta"></div>
+  </div>
+
+  <div>
+    <div class="sec-label">
+      <span>書體</span>
+      <button type="button" id="styles-all">全選</button>
+    </div>
+    <div id="style-pills" class="pills"></div>
+  </div>
+
+  <div>
+    <div class="sec-label"><span>著色方式</span></div>
+    <div id="color-seg" class="seg">
+      <button type="button" data-val="true" class="active">真實標註</button>
+      <button type="button" data-val="pred">模型預測</button>
+      <button type="button" data-val="err">誤判標紅</button>
+      <button type="button" data-val="conf">信心度</button>
+    </div>
+  </div>
+
+  <div>
+    <div class="sec-label"><span>字圖浮現</span></div>
+    <div id="render-seg" class="seg">
+      <button type="button" data-val="auto" class="active">拉近顯字</button>
+      <button type="button" data-val="glyphs">常顯字圖</button>
+      <button type="button" data-val="dots">僅點雲</button>
+    </div>
+  </div>
+
+  <div>
+    <div class="sec-label"><span>資料子集</span></div>
+    <div id="split-seg" class="seg">
+      <button type="button" data-val="all" class="active">全部</button>
+      <button type="button" data-val="atlas">典籍</button>
+      <button type="button" data-val="font">字型</button>
+      <button type="button" data-val="test">測試集</button>
+    </div>
+  </div>
+
+  <div class="slider-row">
+    <span>字圖大小</span>
+    <input id="tile-scale" type="range" min="0.6" max="1.8" step="0.1" value="1.0">
+    <output id="tile-scale-out">1.0×</output>
+  </div>
+  <div class="slider-row">
+    <span>點雲大小</span>
+    <input id="pt-scale" type="range" min="0.5" max="2.4" step="0.1" value="1.1">
+    <output id="pt-scale-out">1.1×</output>
+  </div>
+
+</aside>
+
+<aside id="inspector" class="hud inspector">
+  <div class="insp-top">
+    <canvas id="insp-crop" class="insp-crop" width="40" height="40"></canvas>
+    <div style="min-width:0">
+      <div id="insp-char" class="insp-char"></div>
+      <div id="insp-code" class="insp-code"></div>
+      <div id="insp-pin-tag" style="font-size:11px;color:var(--accent);margin-top:3px" hidden>已釘選</div>
+    </div>
+  </div>
+  <dl class="insp-grid">
+    <dt>真實書體</dt><dd id="insp-true"></dd>
+    <dt>模型預測</dt><dd id="insp-pred"></dd>
+    <dt>書目</dt><dd id="insp-group"></dd>
+    <dt>來源語料</dt><dd id="insp-source"></dd>
+    <dt>子集</dt><dd id="insp-split"></dd>
+  </dl>
+  <div class="insp-actions">
+    <a id="insp-atlas-link" href="#" target="_blank" rel="noopener">字形大圖譜↗</a>
+    <button type="button" id="insp-unpin" hidden>取消釘選</button>
+  </div>
+</aside>
+
+<div class="hud zoom-bar">
+  <button type="button" id="zoom-out" class="icon-btn" title="拉遠">−</button>
+  <span id="zoom-lbl" class="z-lbl">2.8</span>
+  <button type="button" id="zoom-in" class="icon-btn" title="拉近">+</button>
+  <button type="button" id="zoom-reset" class="icon-btn" title="重設視角">⌖</button>
+</div>
+
+<script>
+const STYLE_META = {
+  regular:  { zh: '楷書',   color: '#2563eb', rgb: [37, 99, 235] },
+  running:  { zh: '行書',   color: '#7c3aed', rgb: [124, 58, 237] },
+  cursive:  { zh: '草書',   color: '#d97706', rgb: [217, 119, 6] },
+  clerical: { zh: '隸書',   color: '#0d9488', rgb: [13, 148, 136] },
+  seal:     { zh: '篆書',   color: '#dc2626', rgb: [220, 38, 38] },
+  ming:     { zh: '宋・明體', color: '#059669', rgb: [5, 150, 105] },
+  gothic:   { zh: '黑體',   color: '#64748b', rgb: [100, 116, 139] },
+  fangsong: { zh: '仿宋',   color: '#db2777', rgb: [219, 39, 119] },
+  display:  { zh: '設計體', color: '#06b6d4', rgb: [6, 182, 212] },
+};
+const SPLIT_ZH = { train: 'bench-v2 訓練', val: 'bench-v2 驗證', test: 'bench-v2 測試', atlas: '字形大圖譜', font: '現代字型' };
+
+const glCanvas = document.querySelector('#gl');
+const gl = glCanvas.getContext('webgl2', { antialias: true, alpha: false, powerPreference: 'high-performance' });
+const ovCanvas = document.querySelector('#ov');
+const ov = ovCanvas.getContext('2d');
+const inspCrop = document.querySelector('#insp-crop');
+const inspCtx = inspCrop.getContext('2d');
+
+let META = null;
+let N = 0;
+let posArr, isFont, pTrue, pPred, pSplit, pConf;
+let colorArr; // Float32Array(N * 4) RGBA
+let classRGB = [], classColor = [];
+let sheets = [];
+
+// WebGL2 state
+let prog, vao, posBuf, colBuf;
+let uMvpLoc, uPtScaleLoc, uDprLoc, uBgLoc;
+
+// Orbit camera
+const cam = { yaw: 0.55, pitch: 0.28, dist: 2.85, tx: 0.0, ty: 0.0, tz: 0.0 };
+const homeCam = { yaw: 0.55, pitch: 0.28, dist: 2.85, tx: 0.0, ty: 0.0, tz: 0.0 };
+const MIN_DIST = 0.02;
+let targetCam = null;
+let autoSpin = !matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+let dpr = Math.min(window.devicePixelRatio || 1, 2);
+let W = 0, H = 0;
+let mvp = new Float32Array(16);
+
+// Filter state
+let enabledMask = 0xffff;
+let colorMode = 'true';
+let renderMode = 'auto';
+let splitMode = 'all';
+let tileScale = 1.0;
+let ptScale = 1.1;
+let matchedIndices = null;
+
+// Interaction
+let hoveredIdx = -1, pinnedIdx = -1;
+let dragMode = null; // 'orbit' | 'pan' | null
+let dragMoved = false;
+let lastPtr = { x: 0, y: 0 };
+let needsColorUpload = false;
+let needsDraw = true;
+let drawnTiles = [];
+let keptTiles = [];
+
+function isDarkTheme() {
+  const m = document.querySelector('meta[name="color-scheme"]').content;
+  if (m === 'dark') return true;
+  if (m === 'light') return false;
+  return matchMedia('(prefers-color-scheme: dark)').matches;
+}
+function toggleColorScheme() {
+  const sysDark = matchMedia('(prefers-color-scheme: dark)').matches;
+  const next = isDarkTheme() ? 'light' : 'dark';
+  const meta = document.querySelector('meta[name="color-scheme"]');
+  try {
+    if ((next === 'dark') === sysDark) { localStorage.removeItem('color-scheme'); meta.content = 'light dark'; }
+    else { localStorage.setItem('color-scheme', next); meta.content = next; }
+  } catch { meta.content = next; }
+  needsColorUpload = true; needsDraw = true;
+}
+window.addEventListener('storage', e => {
+  if (e.key === 'color-scheme') {
+    document.querySelector('meta[name="color-scheme"]').content = e.newValue ?? 'light dark';
+    needsColorUpload = true; needsDraw = true;
+  }
+});
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => { needsColorUpload = true; needsDraw = true; });
+
+function resize() {
+  dpr = Math.min(window.devicePixelRatio || 1, 2);
+  W = window.innerWidth; H = window.innerHeight;
+  glCanvas.width = Math.round(W * dpr); glCanvas.height = Math.round(H * dpr);
+  ovCanvas.width = Math.round(W * dpr); ovCanvas.height = Math.round(H * dpr);
+  if (gl) gl.viewport(0, 0, glCanvas.width, glCanvas.height);
+  needsDraw = true;
+}
+window.addEventListener('resize', resize);
+resize();
+
+// Minimal 4x4 matrix math
+function mat4Mul(a, b) {
+  const o = new Float32Array(16);
+  for (let c = 0; c < 4; c++) {
+    for (let r = 0; r < 4; r++) {
+      o[c * 4 + r] = a[r] * b[c * 4] + a[4 + r] * b[c * 4 + 1] + a[8 + r] * b[c * 4 + 2] + a[12 + r] * b[c * 4 + 3];
+    }
+  }
+  return o;
+}
+function mat4Perspective(fovy, aspect, near, far) {
+  const f = 1.0 / Math.tan(fovy * 0.5), nf = 1 / (near - far);
+  const o = new Float32Array(16);
+  o[0] = f / aspect; o[5] = f; o[10] = (far + near) * nf; o[11] = -1; o[14] = 2 * far * near * nf;
+  return o;
+}
+function mat4LookAt(ex, ey, ez, tx, ty, tz) {
+  let zx = ex - tx, zy = ey - ty, zz = ez - tz;
+  let zl = Math.hypot(zx, zy, zz) || 1; zx /= zl; zy /= zl; zz /= zl;
+  let xx = -zz, xy = 0, xz = zx; // cross((0,1,0), z)
+  let xl = Math.hypot(xx, xy, xz) || 1; xx /= xl; xy /= xl; xz /= xl;
+  const yx = zy * xz - zz * xy, yy = zz * xx - zx * xz, yz = zx * xy - zy * xx;
+  const o = new Float32Array(16);
+  o[0] = xx; o[1] = yx; o[2] = zx;
+  o[4] = xy; o[5] = yy; o[6] = zy;
+  o[8] = xz; o[9] = yz; o[10] = zz;
+  o[12] = -(xx * ex + xy * ey + xz * ez);
+  o[13] = -(yx * ex + yy * ey + yz * ez);
+  o[14] = -(zx * ex + zy * ey + zz * ez);
+  o[15] = 1;
+  return o;
+}
+
+function updateMVP() {
+  const cp = Math.cos(cam.pitch), sp = Math.sin(cam.pitch);
+  const cy = Math.cos(cam.yaw), sy = Math.sin(cam.yaw);
+  const ex = cam.tx + cam.dist * cp * sy;
+  const ey = cam.ty + cam.dist * sp;
+  const ez = cam.tz + cam.dist * cp * cy;
+  const proj = mat4Perspective(Math.PI / 3.6, W / Math.max(H, 1), cam.dist * 0.04, 25.0);
+  const view = mat4LookAt(ex, ey, ez, cam.tx, cam.ty, cam.tz);
+  mvp = mat4Mul(proj, view);
+}
+
+function projectPoint(x, y, z) {
+  const m = mvp;
+  const cx = m[0] * x + m[4] * y + m[8] * z + m[12];
+  const cy = m[1] * x + m[5] * y + m[9] * z + m[13];
+  const cz = m[2] * x + m[6] * y + m[10] * z + m[14];
+  const cw = m[3] * x + m[7] * y + m[11] * z + m[15];
+  if (cw <= cam.dist * 0.04) return null;
+  const invW = 1 / cw;
+  const ndcX = cx * invW, ndcY = cy * invW, ndcZ = cz * invW;
+  if (ndcZ < -1 || ndcZ > 1) return null;
+  return [(ndcX * 0.5 + 0.5) * W, (0.5 - ndcY * 0.5) * H, cw];
+}
+
+function initGL() {
+  const vsSrc = `#version 300 es
+    layout(location=0) in vec3 aPos;
+    layout(location=1) in vec4 aCol;
+    uniform mat4 uMvp;
+    uniform float uPtScale;
+    uniform float uDpr;
+    out vec4 vCol;
+    out float vDepth;
+    void main() {
+      if (aCol.a <= 0.01) {
+        gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+        gl_PointSize = 0.0;
+        return;
+      }
+      vec4 clip = uMvp * vec4(aPos, 1.0);
+      gl_Position = clip;
+      float dist = max(clip.w, 0.15);
+      gl_PointSize = clamp((4.8 / dist) * uPtScale * uDpr, 1.5 * uDpr, 11.0 * uDpr);
+      vCol = aCol;
+      vDepth = dist;
+    }`;
+  const fsSrc = `#version 300 es
+    precision mediump float;
+    in vec4 vCol;
+    in float vDepth;
+    uniform vec3 uBg;
+    out vec4 outCol;
+    void main() {
+      vec2 c = gl_PointCoord - vec2(0.5);
+      float r2 = dot(c, c);
+      if (r2 > 0.25) discard;
+      float edge = smoothstep(0.25, 0.14, r2);
+      float fog = clamp((vDepth - 1.2) / 5.5, 0.0, 0.52);
+      vec3 rgb = mix(vCol.rgb, uBg, fog);
+      outCol = vec4(rgb, vCol.a * edge);
+    }`;
+  const compile = (type, src) => {
+    const s = gl.createShader(type);
+    gl.shaderSource(s, src); gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+    return s;
+  };
+  prog = gl.createProgram();
+  gl.attachShader(prog, compile(gl.VERTEX_SHADER, vsSrc));
+  gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, fsSrc));
+  gl.linkProgram(prog);
+  uMvpLoc = gl.getUniformLocation(prog, 'uMvp');
+  uPtScaleLoc = gl.getUniformLocation(prog, 'uPtScale');
+  uDprLoc = gl.getUniformLocation(prog, 'uDpr');
+  uBgLoc = gl.getUniformLocation(prog, 'uBg');
+
+  vao = gl.createVertexArray();
+  gl.bindVertexArray(vao);
+  posBuf = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, posBuf);
+  gl.bufferData(gl.ARRAY_BUFFER, posArr, gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(0);
+  gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
+
+  colBuf = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, colBuf);
+  gl.bufferData(gl.ARRAY_BUFFER, colorArr, gl.DYNAMIC_DRAW);
+  gl.enableVertexAttribArray(1);
+  gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 0, 0);
+  gl.bindVertexArray(null);
+
+  gl.enable(gl.DEPTH_TEST);
+  gl.enable(gl.BLEND);
+  gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+}
+
+// Each label sits at the median of its style's crops in the current subset.
+let labels = [];
+let labelSubset = null;
+function placeLabels() {
+  if (labelSubset === splitMode) return;
+  labelSubset = splitMode;
+  const members = META.meta.classes.map(() => []);
+  for (let i = 0; i < N; i++) if (inSubset(i)) members[pTrue[i]].push(i);
+  labels = members.flatMap((list, t) => {
+    if (!list.length) return [];
+    const [x, y, z] = [0, 1, 2].map(axis => Float32Array.from(list, i => posArr[i * 3 + axis]).sort()[list.length >> 1]);
+    return [{ t, style: META.meta.classes[t], x, y, z, count: list.length }];
+  });
+}
+
+function rebuildColors() {
+  const dark = isDarkTheme();
+  const dimRGB = dark ? [0.28, 0.31, 0.38] : [0.76, 0.74, 0.71];
+  const hasSearch = matchedIndices !== null;
+  
+  for (let i = 0; i < N; i++) {
+    const t = pTrue[i];
+    const off = i * 4;
+    if ((enabledMask & (1 << t)) === 0 || !inSubset(i)) {
+      colorArr[off + 3] = 0.0;
+      continue;
+    }
+    let r, g, b, a = 0.88;
+    if (hasSearch && !matchedIndices.has(i)) {
+      r = dimRGB[0]; g = dimRGB[1]; b = dimRGB[2]; a = 0.18;
+    } else if (colorMode === 'true') {
+      const c = classRGB[t]; r = c[0]; g = c[1]; b = c[2];
+    } else if (colorMode === 'pred') {
+      const c = classRGB[pPred[i]]; r = c[0]; g = c[1]; b = c[2];
+    } else if (colorMode === 'err') {
+      if (isWrong(i)) { r = 0.94; g = 0.27; b = 0.27; a = 0.96; }
+      else { r = dimRGB[0]; g = dimRGB[1]; b = dimRGB[2]; a = 0.16; }
+    } else {
+      const c = pConf[i] / 255;
+      r = 0.90 * (1 - c) + 0.15 * c;
+      g = 0.31 * (1 - c) + 0.59 * c;
+      b = 0.24 * (1 - c) + 0.92 * c;
+    }
+    colorArr[off] = r; colorArr[off + 1] = g; colorArr[off + 2] = b; colorArr[off + 3] = a;
+  }
+  placeLabels();
+  gl.bindBuffer(gl.ARRAY_BUFFER, colBuf);
+  gl.bufferSubData(gl.ARRAY_BUFFER, 0, colorArr);
+  needsColorUpload = false;
+}
+
+function hanChar(code) {
+  if (!code || !code.startsWith('U+')) return '';
+  const cp = parseInt(code.slice(2), 16);
+  return Number.isFinite(cp) ? String.fromCodePoint(cp) : '';
+}
+
+function inSubset(i) {
+  return splitMode === 'all' ? true
+    : splitMode === 'font' ? isFont[i] === 1
+    : META.meta.splits[pSplit[i]] === splitMode;
+}
+// Display faces fall outside the classifier's styles, so a prediction cannot be wrong for them.
+function isWrong(i) {
+  return pTrue[i] !== pPred[i] && pTrue[i] < META.meta.model_classes;
+}
+
+function isVisible(i) {
+  if ((enabledMask & (1 << pTrue[i])) === 0) return false;
+  return inSubset(i);
+}
+
+function draw() {
+  if (!META) return;
+  if (needsColorUpload) rebuildColors();
+  updateMVP();
+
+  const dark = isDarkTheme();
+  const bg = dark ? [0.035, 0.043, 0.063] : [0.965, 0.961, 0.941];
+
+  // 1. WebGL2 3D point cloud (< 0.6ms for 100k+ points!)
+  gl.clearColor(bg[0], bg[1], bg[2], 1.0);
+  gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  gl.useProgram(prog);
+  gl.uniformMatrix4fv(uMvpLoc, false, mvp);
+  gl.uniform1f(uPtScaleLoc, ptScale);
+  gl.uniform1f(uDprLoc, dpr);
+  gl.uniform3fv(uBgLoc, bg);
+  gl.bindVertexArray(vao);
+  gl.drawArrays(gl.POINTS, 0, N);
+  gl.bindVertexArray(null);
+
+  // 2. 2D overlay: 3D perspective-scaled decluttered glyph billboards + cluster labels
+  ov.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ov.clearRect(0, 0, W, H);
+  drawnTiles = [];
+
+  const showGlyphs = renderMode === 'glyphs' || (renderMode === 'auto' && cam.dist < 1.95);
+  const tilePx = META.meta.tile_size;
+  const cols = META.meta.sheet_cols;
+  const perSheet = cols * cols;
+  const hasSearch = matchedIndices !== null;
+  
+  if (showGlyphs || (hasSearch && matchedIndices.size <= 240)) {
+    const cellPx = Math.max(38, Math.round(54 * tileScale * (dragMode ? 1.35 : 1.0)));
+    const occCols = Math.ceil(W / cellPx) + 4;
+    const occ = new Map();
+    const cands = [];
+    const cap = Math.ceil((W * H) / (cellPx * cellPx));
+    const m = mvp;
+    const nearLimit = cam.dist * 0.25, farLimit = hasSearch ? Infinity : cam.dist * 1.18;
+
+    const consider = i => {
+      const t = pTrue[i];
+      if ((enabledMask & (1 << t)) === 0) return;
+      if (!inSubset(i)) return;
+      if (colorMode === 'err' && !isWrong(i)) return;
+      const x = posArr[i * 3], y = posArr[i * 3 + 1], z = posArr[i * 3 + 2];
+      const depth = m[3] * x + m[7] * y + m[11] * z + m[15];
+      if (depth < nearLimit || depth > farLimit) return;
+      const sx = ((m[0] * x + m[4] * y + m[8] * z + m[12]) / depth * 0.5 + 0.5) * W;
+      if (sx < -40 || sx > W + 40) return;
+      const sy = (0.5 - (m[1] * x + m[5] * y + m[9] * z + m[13]) / depth * 0.5) * H;
+      if (sy < -40 || sy > H + 40) return;
+      const sh = sheets[(i / perSheet) | 0];
+      if (!sh) return;
+
+      const key = (Math.floor(sy / cellPx) + 2) * occCols + Math.floor(sx / cellPx) + 2;
+      for (let r = -1; r <= 1; r++) {
+        for (let c = -1; c <= 1; c++) {
+          const o = occ.get(key + r * occCols + c);
+          if (o && Math.abs(o.sx - sx) < cellPx && Math.abs(o.sy - sy) < cellPx) return;
+        }
+      }
+      const sz = Math.max(22, Math.min(cellPx - 4, (52 / Math.max(depth / cam.dist, 0.35)) * tileScale));
+      const cand = { i, sx, sy, depth, sz, sh };
+      occ.set(key, cand);
+      cands.push(cand);
+    };
+
+    // Tiles already on screen keep their place, so a turning cloud does not flicker.
+    for (const i of keptTiles) if (!hasSearch || matchedIndices.has(i)) consider(i);
+    if (hasSearch) {
+      for (const i of matchedIndices) { if (cands.length >= cap) break; consider(i); }
+    } else {
+      for (let i = 0; i < N && cands.length < cap; i++) consider(i);
+    }
+    keptTiles = cands.map(c => c.i);
+
+    // Painter's algorithm: back-to-front so closer glyphs naturally overlap farther ones
+    cands.sort((a, b) => b.depth - a.depth);
+    ov.imageSmoothingEnabled = !dragMode;
+    for (let k = 0; k < cands.length; k++) {
+      const c = cands[k];
+      const half = c.sz * 0.5;
+      const cell = c.i % perSheet;
+      ov.drawImage(c.sh, (cell % cols) * tilePx, ((cell / cols) | 0) * tilePx, tilePx, tilePx, c.sx - half, c.sy - half, c.sz, c.sz);
+      ov.strokeStyle = colorMode === 'err' ? '#ef4444' : (colorMode === 'pred' ? classColor[pPred[c.i]] : classColor[pTrue[c.i]]);
+      ov.lineWidth = 1.6;
+      ov.strokeRect(c.sx - half, c.sy - half, c.sz, c.sz);
+      drawnTiles.push({ i: c.i, x: c.sx, y: c.sy, half });
+    }
+    ov.imageSmoothingEnabled = true;
+  }
+
+  // Highlight hovered & pinned
+  for (const idx of [pinnedIdx, hoveredIdx]) {
+    if (idx < 0 || !isVisible(idx)) continue;
+    const p = projectPoint(posArr[idx * 3], posArr[idx * 3 + 1], posArr[idx * 3 + 2]);
+    if (!p) continue;
+    const sh = sheets[(idx / perSheet) | 0];
+    if (!sh) continue;
+    const sz = Math.max(44, 52 * tileScale);
+    const h2 = sz * 0.5;
+    const cell = idx % perSheet;
+    ov.drawImage(sh, (cell % cols) * tilePx, ((cell / cols) | 0) * tilePx, tilePx, tilePx, p[0] - h2, p[1] - h2, sz, sz);
+    ov.strokeStyle = idx === pinnedIdx ? '#2563eb' : '#f59e0b';
+    ov.lineWidth = 2.8;
+    ov.strokeRect(p[0] - h2, p[1] - h2, sz, sz);
+  }
+
+  // 3D cluster labels
+  const labelAlpha = Math.max(0, Math.min(1, (cam.dist - 0.85) * 0.9));
+  if (labelAlpha > 0.05) {
+    ov.font = '700 13px Inter, system-ui, sans-serif';
+    ov.textAlign = 'center'; ov.textBaseline = 'middle';
+    const placed = [];
+    for (const c of labels) {
+      if ((enabledMask & (1 << c.t)) === 0) continue;
+      const p = projectPoint(c.x, c.y, c.z);
+      if (!p) continue;
+      const meta = STYLE_META[c.style] || { zh: c.style, color: '#666' };
+      const text = `${meta.zh}  ${c.count.toLocaleString()}`;
+      placed.push({ x: p[0], y: p[1] - 18, depth: p[2], w: ov.measureText(text).width + 18, text, color: meta.color });
+    }
+    placed.sort((a, b) => a.y - b.y);
+    for (let k = 1; k < placed.length; k++) {
+      for (let n = 0; n < k; n++) {
+        const a = placed[n], b = placed[k];
+        if (Math.abs(a.x - b.x) < (a.w + b.w) / 2 + 4 && Math.abs(a.y - b.y) < 29) { b.y = a.y + 30; n = -1; }
+      }
+    }
+    for (const l of placed) {
+      ov.globalAlpha = labelAlpha * Math.max(0.45, Math.min(1.0, 3.2 / Math.max(l.depth, 1.0)));
+      ov.fillStyle = dark ? 'rgba(12,15,22,0.84)' : 'rgba(255,255,255,0.90)';
+      ov.beginPath(); ov.roundRect(l.x - l.w * 0.5, l.y - 13, l.w, 26, 999); ov.fill();
+      ov.strokeStyle = l.color; ov.lineWidth = 1.6; ov.stroke();
+      ov.fillStyle = dark ? '#f5f5f4' : '#1c1917';
+      ov.fillText(l.text, l.x, l.y + 0.5);
+    }
+    ov.globalAlpha = 1;
+  }
+
+  document.querySelector('#zoom-lbl').textContent = cam.dist.toFixed(2);
+}
+
+function tick() {
+  if (autoSpin && !dragMode && !targetCam) {
+    cam.yaw += 0.0022;
+    needsDraw = true;
+  }
+  if (targetCam) {
+    cam.yaw += (targetCam.yaw - cam.yaw) * 0.14;
+    cam.pitch += (targetCam.pitch - cam.pitch) * 0.14;
+    cam.dist += (targetCam.dist - cam.dist) * 0.14;
+    cam.tx += (targetCam.tx - cam.tx) * 0.14;
+    cam.ty += (targetCam.ty - cam.ty) * 0.14;
+    cam.tz += (targetCam.tz - cam.tz) * 0.14;
+    if (
+      Math.abs(targetCam.dist - cam.dist) < 0.005 &&
+      Math.hypot(targetCam.tx - cam.tx, targetCam.ty - cam.ty, targetCam.tz - cam.tz) < 0.005
+    ) {
+      Object.assign(cam, targetCam);
+      targetCam = null;
+    }
+    needsDraw = true;
+  }
+  if (needsDraw) {
+    needsDraw = false;
+    draw();
+  }
+  requestAnimationFrame(tick);
+}
+
+function pickAt(sx, sy) {
+  if (!META) return -1;
+  for (let k = drawnTiles.length - 1; k >= 0; k--) {
+    const t = drawnTiles[k];
+    if (Math.abs(sx - t.x) <= t.half && Math.abs(sy - t.y) <= t.half) return t.i;
+  }
+  const m = mvp;
+  let best = -1, bestScore = Infinity;
+  for (let i = 0; i < N; i++) {
+    if (!isVisible(i)) continue;
+    const x = posArr[i * 3], y = posArr[i * 3 + 1], z = posArr[i * 3 + 2];
+    const depth = m[3] * x + m[7] * y + m[11] * z + m[15];
+    if (depth <= cam.dist * 0.04) continue;
+    const dx = ((m[0] * x + m[4] * y + m[8] * z + m[12]) / depth * 0.5 + 0.5) * W - sx;
+    if (dx > 8 || dx < -8) continue;
+    const dy = (0.5 - (m[1] * x + m[5] * y + m[9] * z + m[13]) / depth * 0.5) * H - sy;
+    if (dy > 8 || dy < -8) continue;
+    const score = depth / cam.dist + Math.hypot(dx, dy) * 0.12;
+    if (score < bestScore) { bestScore = score; best = i; }
+  }
+  return best;
+}
+
+function showInspector(i) {
+  const el = document.querySelector('#inspector');
+  if (i < 0 || !META) { el.classList.remove('show'); return; }
+  el.classList.add('show');
+  const row = META.meta_rows[i];
+  const classes = META.meta.classes;
+  const tilePx = META.meta.tile_size;
+  const cols = META.meta.sheet_cols;
+  const perSheet = cols * cols;
+  inspCrop.width = tilePx; inspCrop.height = tilePx;
+  inspCtx.fillStyle = '#ffffff'; inspCtx.fillRect(0, 0, tilePx, tilePx);
+  const sh = sheets[(i / perSheet) | 0];
+  if (sh) {
+    const cell = i % perSheet;
+    inspCtx.drawImage(sh, (cell % cols) * tilePx, ((cell / cols) | 0) * tilePx, tilePx, tilePx, 0, 0, tilePx, tilePx);
+  }
+  const ch = hanChar(row[0]);
+  document.querySelector('#insp-char').textContent = ch || '—';
+  document.querySelector('#insp-code').textContent = row[0] || '(unencoded)';
+  const tMeta = STYLE_META[classes[pTrue[i]]] || { zh: classes[pTrue[i]], color: '#666' };
+  const pMeta = STYLE_META[classes[pPred[i]]] || { zh: classes[pPred[i]], color: '#666' };
+  document.querySelector('#insp-true').innerHTML = `<span class="badge" style="background:${tMeta.color}">${tMeta.zh}</span>`;
+  const wrong = isWrong(i);
+  document.querySelector('#insp-pred').innerHTML = `<span class="badge" style="background:${pMeta.color}">${pMeta.zh}</span> <span class="${wrong ? 'insp-err' : ''}">${(pConf[i] / 2.55).toFixed(1)}%${wrong ? ' ✕' : ''}</span>`;
+  document.querySelector('#insp-group').textContent = META.groups[row[1]] || '—';
+  document.querySelector('#insp-source').textContent = META.sources[row[2]] || '—';
+  document.querySelector('#insp-split').textContent = SPLIT_ZH[META.meta.splits[pSplit[i]]] || META.meta.splits[pSplit[i]];
+  const link = document.querySelector('#insp-atlas-link');
+  if (ch) { link.href = `https://glyphatlas.org/zh/character/${encodeURIComponent(ch)}`; link.hidden = false; }
+  else { link.hidden = true; }
+  const isPinned = i === pinnedIdx;
+  document.querySelector('#insp-pin-tag').hidden = !isPinned;
+  document.querySelector('#insp-unpin').hidden = !isPinned;
+}
+
+// Orbit + Pan + Wheel
+ovCanvas.addEventListener('contextmenu', e => e.preventDefault());
+const pointers = new Map();
+function pinchState() {
+  const [a, b] = [...pointers.values()];
+  return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, d: Math.hypot(a.x - b.x, a.y - b.y) || 1 };
+}
+function panBy(dx, dy) {
+  // Right and up vectors of the camera, so the cloud follows the pointer at any tilt.
+  const scale = (2 * cam.dist * Math.tan(Math.PI / 7.2)) / H;
+  const cy = Math.cos(cam.yaw), sy = Math.sin(cam.yaw), cp = Math.cos(cam.pitch), sp = Math.sin(cam.pitch);
+  cam.tx += scale * (-dx * cy - dy * sp * sy);
+  cam.ty += scale * dy * cp;
+  cam.tz += scale * (dx * sy - dy * sp * cy);
+}
+// Zoom keeps what is under the pointer in place and draws the orbit centre towards it.
+function zoomAt(x, y, factor) {
+  const next = Math.max(MIN_DIST, Math.min(7.5, cam.dist * factor));
+  const k = next / cam.dist;
+  updateMVP();
+  const hit = k < 1 ? pickAt(x, y) : -1;
+  if (hit >= 0) {
+    const gain = 1 - k;
+    cam.tx += (posArr[hit * 3] - cam.tx) * gain;
+    cam.ty += (posArr[hit * 3 + 1] - cam.ty) * gain;
+    cam.tz += (posArr[hit * 3 + 2] - cam.tz) * gain;
+  } else if (k < 1) {
+    panBy((W / 2 - x) * (1 - k), (H / 2 - y) * (1 - k));
+  }
+  cam.dist = next;
+}
+ovCanvas.addEventListener('pointerdown', e => {
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  dragMode = (e.button === 2 || e.shiftKey) ? 'pan' : 'orbit';
+  dragMoved = false; targetCam = null;
+  if (autoSpin) { autoSpin = false; document.querySelector('#spin-btn').classList.remove('on'); }
+  lastPtr = { x: e.clientX, y: e.clientY };
+  ovCanvas.classList.add('dragging');
+  ovCanvas.setPointerCapture(e.pointerId);
+});
+ovCanvas.addEventListener('pointermove', e => {
+  if (pointers.size >= 2 && pointers.has(e.pointerId)) {
+    const before = pinchState();
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    const after = pinchState();
+    zoomAt(after.x, after.y, before.d / after.d);
+    panBy(after.x - before.x, after.y - before.y);
+    lastPtr = { x: e.clientX, y: e.clientY };
+    dragMoved = true; needsDraw = true;
+    return;
+  }
+  if (pointers.has(e.pointerId)) pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (dragMode) {
+    const dx = e.clientX - lastPtr.x, dy = e.clientY - lastPtr.y;
+    if (Math.abs(dx) + Math.abs(dy) > 2) dragMoved = true;
+    if (dragMode === 'orbit') {
+      cam.yaw -= dx * 0.006;
+      cam.pitch = Math.max(-1.45, Math.min(1.45, cam.pitch + dy * 0.006));
+    } else {
+      panBy(dx, dy);
+    }
+    lastPtr = { x: e.clientX, y: e.clientY };
+    needsDraw = true;
+    return;
+  }
+  const hit = pickAt(e.clientX, e.clientY);
+  if (hit !== hoveredIdx) {
+    hoveredIdx = hit;
+    if (pinnedIdx < 0) showInspector(hoveredIdx);
+    needsDraw = true;
+  }
+});
+ovCanvas.addEventListener('pointercancel', e => {
+  pointers.delete(e.pointerId);
+  if (!pointers.size) { dragMode = null; ovCanvas.classList.remove('dragging'); needsDraw = true; }
+});
+ovCanvas.addEventListener('pointerup', e => {
+  pointers.delete(e.pointerId);
+  if (!dragMode) return;
+  if (pointers.size) { lastPtr = { ...[...pointers.values()][0] }; return; }
+  dragMode = null;
+  ovCanvas.classList.remove('dragging');
+  if (!dragMoved) {
+    const hit = pickAt(e.clientX, e.clientY);
+    pinnedIdx = hit;
+    showInspector(pinnedIdx >= 0 ? pinnedIdx : hoveredIdx);
+  }
+  needsDraw = true;
+});
+ovCanvas.addEventListener('wheel', e => {
+  e.preventDefault();
+  targetCam = null;
+  zoomAt(e.clientX, e.clientY, Math.exp(e.deltaY * 0.0014));
+  needsDraw = true;
+}, { passive: false });
+
+document.querySelector('#spin-btn').addEventListener('click', () => {
+  autoSpin = !autoSpin;
+  document.querySelector('#spin-btn').classList.toggle('on', autoSpin);
+});
+document.querySelector('#theme-btn').addEventListener('click', toggleColorScheme);
+document.querySelector('#collapse-btn').addEventListener('click', () => {
+  const collapsed = document.querySelector('#panel').classList.toggle('collapsed');
+  document.querySelector('#collapse-btn').textContent = collapsed ? '+' : '−';
+});
+document.querySelector('#zoom-in').addEventListener('click', () => {
+  targetCam = { ...cam, dist: Math.max(MIN_DIST, cam.dist * 0.68) };
+});
+document.querySelector('#zoom-out').addEventListener('click', () => {
+  targetCam = { ...cam, dist: Math.min(7.5, cam.dist * 1.45) };
+});
+document.querySelector('#zoom-reset').addEventListener('click', () => {
+  targetCam = { ...homeCam };
+});
+document.querySelector('#insp-unpin').addEventListener('click', () => { pinnedIdx = -1; showInspector(-1); needsDraw = true; });
+
+function wireSeg(id, onChange) {
+  const wrap = document.querySelector(id);
+  wrap.addEventListener('click', e => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    for (const x of wrap.querySelectorAll('button')) x.classList.toggle('active', x === b);
+    onChange(b.dataset.val);
+    needsColorUpload = true; needsDraw = true;
+  });
+}
+wireSeg('#color-seg', v => { colorMode = v; });
+wireSeg('#render-seg', v => { renderMode = v; });
+wireSeg('#split-seg', v => { splitMode = v; });
+
+document.querySelector('#tile-scale').addEventListener('input', e => {
+  tileScale = Number(e.target.value);
+  document.querySelector('#tile-scale-out').textContent = `${tileScale.toFixed(1)}×`;
+  needsDraw = true;
+});
+document.querySelector('#pt-scale').addEventListener('input', e => {
+  ptScale = Number(e.target.value);
+  document.querySelector('#pt-scale-out').textContent = `${ptScale.toFixed(1)}×`;
+  needsDraw = true;
+});
+
+const searchInput = document.querySelector('#search');
+const searchClear = document.querySelector('#search-clear');
+const searchMeta = document.querySelector('#search-meta');
+function runSearch() {
+  const qRaw = searchInput.value.trim();
+  searchClear.hidden = !qRaw;
+  if (!qRaw || !META) { matchedIndices = null; searchMeta.textContent = ''; needsColorUpload = true; needsDraw = true; return; }
+  const q = qRaw.toLowerCase();
+  const isSingleChar = [...qRaw].length === 1 && qRaw.codePointAt(0) > 0x2e00;
+  const targetCode = isSingleChar ? `U+${qRaw.codePointAt(0).toString(16).toUpperCase().padStart(4, '0')}` : null;
+  const set = new Set();
+  for (let i = 0; i < N; i++) {
+    const r = META.meta_rows[i];
+    if (targetCode) { if (r[0] === targetCode) set.add(i); }
+    else {
+      const grp = (META.groups[r[1]] || '').toLowerCase();
+      const src = (META.sources[r[2]] || '').toLowerCase();
+      if (grp.includes(q) || src.includes(q) || (r[0] || '').toLowerCase() === q) set.add(i);
+    }
+  }
+  matchedIndices = set;
+  searchMeta.textContent = `${set.size.toLocaleString()}字`;
+  needsColorUpload = true; needsDraw = true;
+}
+searchInput.addEventListener('input', runSearch);
+searchClear.addEventListener('click', () => { searchInput.value = ''; runSearch(); });
+
+async function streamSheets(numSheets) {
+  const pill = document.querySelector('#stream-pill');
+  pill.classList.add('show');
+  let loaded = 0, nextIdx = 0;
+  const workers = Array.from({ length: 4 }, async () => {
+    while (nextIdx < numSheets) {
+      const idx = nextIdx++;
+      try {
+        const res = await fetch(`./sheets/sheet_${String(idx).padStart(2, '0')}.webp`);
+        sheets[idx] = await createImageBitmap(await res.blob());
+      } catch {}
+      loaded++;
+      pill.textContent = `字圖${loaded}/${numSheets}`;
+      if (loaded <= 4 || loaded % 4 === 0 || loaded === numSheets) needsDraw = true;
+    }
+  });
+  await Promise.all(workers);
+  pill.classList.remove('show');
+  needsDraw = true;
+}
+
+function fail(text) {
+  document.querySelector('#loading strong').textContent = text;
+}
+
+async function boot() {
+  if (!gl) { fail('此瀏覽器未啟用WebGL2'); return; }
+  document.querySelector('#spin-btn').classList.toggle('on', autoSpin);
+  if (innerWidth <= 640) document.querySelector('#collapse-btn').click();
+  const [metaRes, binRes] = await Promise.all([fetch('./meta.json'), fetch('./points.bin')]);
+  META = await metaRes.json();
+  const buf = await binRes.arrayBuffer();
+  const m = META.meta;
+  N = m.count;
+
+  const dv = new DataView(buf);
+  posArr = new Float32Array(N * 3);
+  pTrue = new Uint8Array(N);
+  const fontGroups = META.groups.map(g => g.startsWith('font:') ? 1 : 0);
+  isFont = Uint8Array.from(META.meta_rows, r => fontGroups[r[1]]);
+  pPred = new Uint8Array(N);
+  pSplit = new Uint8Array(N);
+  pConf = new Uint8Array(N);
+  colorArr = new Float32Array(N * 4);
+
+  for (let i = 0; i < N; i++) {
+    const off = i * 16;
+    posArr[i * 3] = dv.getFloat32(off, true);
+    posArr[i * 3 + 1] = dv.getFloat32(off + 4, true);
+    posArr[i * 3 + 2] = dv.getFloat32(off + 8, true);
+    pTrue[i] = dv.getUint8(off + 12);
+    pPred[i] = dv.getUint8(off + 13);
+    pSplit[i] = dv.getUint8(off + 14);
+    pConf[i] = dv.getUint8(off + 15);
+  }
+
+  classColor = m.classes.map(c => (STYLE_META[c] || { color: '#888' }).color);
+  classRGB = m.classes.map(c => {
+    const rgb = (STYLE_META[c] || { rgb: [136, 136, 136] }).rgb;
+    return [rgb[0] / 255, rgb[1] / 255, rgb[2] / 255];
+  });
+
+  document.querySelector('#subtitle').textContent =
+    `${N.toLocaleString()}字 · ${META.groups.filter(g => !g.startsWith('font:')).length.toLocaleString()}冊 · ${META.groups.filter(g => g.startsWith('font:')).length}字型`;
+  document.querySelector('#subtitle').title = m.model;
+
+  const pillsWrap = document.querySelector('#style-pills');
+  const counts = new Array(m.classes.length).fill(0);
+  for (let i = 0; i < N; i++) counts[pTrue[i]]++;
+  enabledMask = (1 << m.classes.length) - 1;
+  m.classes.forEach((cls, idx) => {
+    const meta = STYLE_META[cls] || { zh: cls, color: '#666' };
+    const btn = document.createElement('button');
+    btn.type = 'button'; btn.className = 'pill'; btn.title = '雙擊飛入';
+    btn.innerHTML = `<span class="dot" style="background:${meta.color}"></span><span>${meta.zh}</span><span class="cnt">${counts[idx].toLocaleString()}</span>`;
+    btn.addEventListener('click', () => {
+      enabledMask ^= (1 << idx);
+      btn.classList.toggle('off', (enabledMask & (1 << idx)) === 0);
+      needsColorUpload = true; needsDraw = true;
+    });
+    btn.addEventListener('dblclick', () => {
+      const c = labels.find(x => x.style === cls);
+      if (c) {
+        autoSpin = false; document.querySelector('#spin-btn').classList.remove('on');
+        targetCam = { yaw: cam.yaw, pitch: 0.22, dist: 1.05, tx: c.x, ty: c.y, tz: c.z };
+      }
+    });
+    pillsWrap.appendChild(btn);
+  });
+  document.querySelector('#styles-all').addEventListener('click', () => {
+    enabledMask = (1 << m.classes.length) - 1;
+    for (const b of pillsWrap.querySelectorAll('.pill')) b.classList.remove('off');
+    needsColorUpload = true; needsDraw = true;
+  });
+
+  initGL();
+  rebuildColors();
+  sheets = new Array(m.num_sheets);
+  document.querySelector('#loading').classList.add('done');
+  needsDraw = true;
+  requestAnimationFrame(tick);
+  streamSheets(m.num_sheets);
+}
+
+boot().catch(error => { console.error(error); fail('載入失敗'); });
+</script>
+</body>
+</html>
