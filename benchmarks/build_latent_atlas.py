@@ -86,6 +86,8 @@ def _gather_atlas_samples(
     )["documents"]
     image_index = load_image_index(atlas_root)
     rng = random.Random(seed)
+    reviewed = json.loads((Path(__file__).parent / "crop-styles.json").read_text(encoding="utf-8"))["crops"]
+    crop_styles = {k: v for k, v in reviewed.items() if v in valid_styles}
 
     # Group confirmed docs by style so we can balance if needed
     doc_style = {k: v.get("style") for k, v in confirmed.items() if v.get("style") in valid_styles}
@@ -167,12 +169,13 @@ def _gather_atlas_samples(
                 picked = cands
             st = doc_style[doc]
             for img_p, bbox, han in picked:
+                crop_key = f"{Path(img_p).stem}|{','.join(str(v) for v in bbox)}"
                 by_doc[doc].append(
                     {
                         "kind": "atlas",
                         "page_path": str(img_p),
                         "bbox": bbox,
-                        "style": st,
+                        "style": crop_styles.get(crop_key, st),
                         "group_id": doc,
                         "source": f"glyph-atlas/{corpus_name}",
                         "han": han,
