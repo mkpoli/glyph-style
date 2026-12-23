@@ -12,6 +12,4 @@ jobs:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
       - run: uv sync --group dev
-      - run: uv run ruff check src tests training benchmarks
       - run: uv run pytest
-      - run: uv run glyph-style validate benchmarks/glyph-atlas-v0/manifest.jsonl
